@@ -118,7 +118,9 @@
         .join("   ");
     }
     const paramTheme = (params.get("theme") || "pink").toLowerCase();
-    const paramHearts = ["1", "true", "yes", "on"].includes((params.get("hearts") || "").toLowerCase());
+    const paramHearts =
+      !["0", "false", "no", "off"].includes((params.get("hearts") || "").toLowerCase()) &&
+      !["1", "true", "yes", "on"].includes((params.get("nohearts") || "").toLowerCase());
     const paramNoHud =
       ["1", "true", "yes", "on"].includes((params.get("nohud") || "").toLowerCase()) ||
       ["0", "false", "no", "off"].includes((params.get("hud") || "").toLowerCase());

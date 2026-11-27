@@ -1,0 +1,1502 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Bioluminescent Jellyfish — 3D ASCII Deep Abyss</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000000;
+      overflow: hidden;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+      font-family: "JetBrains Mono", "Cascadia Code", "Fira Code", "Consolas", "DejaVu Sans Mono", "Courier New", monospace;
+    }
+    #stage {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: grab;
+    }
+    #stage.dragging {
+      cursor: grabbing;
+    }
+    #controls {
+      position: fixed;
+      right: 14px;
+      bottom: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 10px;
+      z-index: 10;
+      transition: opacity 0.25s ease;
+    }
+    #controls.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    #controls button {
+      background: transparent;
+      border: none;
+      color: rgb(104, 122, 142);
+      font-family: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      padding: 2px 4px;
+      transition: color 0.15s ease;
+    }
+    #controls button:hover,
+    #controls button:focus-visible {
+      color: rgb(118, 240, 255);
+      outline: none;
+    }
+    #restore-hud {
+      position: fixed;
+      right: 12px;
+      bottom: 8px;
+      background: transparent;
+      border: none;
+      color: rgba(128, 144, 162, 0.28);
+      font-family: inherit;
+      font-size: 11px;
+      cursor: pointer;
+      padding: 4px 6px;
+      z-index: 10;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease, color 0.15s ease;
+    }
+    #restore-hud.visible {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    #restore-hud:hover {
+      color: rgb(118, 240, 255);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+
+  <div id="controls" aria-label="Controles da animação">
+    <button type="button" data-action="pulse">[space] pulse</button>
+    <button type="button" data-action="theme">[c] theme</button>
+    <button type="button" data-action="orbit">[o] orbit</button>
+    <button type="button" data-action="hud">[h] hud</button>
+    <button type="button" data-action="replay">[r] replay</button>
+  </div>
+  <button id="restore-hud" type="button" title="Mostrar HUD (h)">[h]</button>
+
+  <script>
+  (() => {
+    "use strict";
+
+    // -----------------------------------------------------------------------
+    // URL Parameters (?msg=DEEP-ABYSS|LIVING-LIGHT&theme=violet&nohud=1)
+    // -----------------------------------------------------------------------
+    const params = new URLSearchParams(window.location.search);
+    const paramMsg = params.get("msg");
+
+    function formatCaptionPhrase(raw) {
+      const normalized = raw.replace(/[-_]+/g, " ").trim();
+      if (!normalized) return "";
+      const words = normalized.split(/\s+/);
+      const alreadySpaced = words.every((w) => Array.from(w).length <= 1);
+      if (alreadySpaced) return normalized;
+      return words.map((w) => Array.from(w).join(" ")).join("   ");
+    }
+
+    const paramTheme = (params.get("theme") || "abyss").toLowerCase();
+    const paramShowRays = !["0", "false", "no", "off"].includes((params.get("rays") || "").toLowerCase());
+    const paramNoHud =
+      ["1", "true", "yes", "on"].includes((params.get("nohud") || "").toLowerCase()) ||
+      ["0", "false", "no", "off"].includes((params.get("hud") || "").toLowerCase());
+
+    const DEFAULT_MESSAGE = "D E E P   A B Y S S";
+    const BELL_RAMP = " .·,:;~=+*oO0#%@";
+    const RIB_RAMP = ".:;=+*x#MW@";
+    const ARM_RAMP = ".,:;~=+*cvo#M@";
+    const TAU = Math.PI * 2.0;
+
+    // -----------------------------------------------------------------------
+    // Deterministic PRNG (Mulberry32)
+    // -----------------------------------------------------------------------
+    function makeRng(seed) {
+      let a = seed >>> 0;
+      const next = () => {
+        a |= 0;
+        a = (a + 0x6D2B79F5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      return {
+        random: next,
+        uniform: (lo, hi) => lo + (hi - lo) * next(),
+        choice: (arr) => arr[Math.floor(next() * arr.length)],
+      };
+    }
+
+    function clamp(v, lo = 0.0, hi = 1.0) {
+      return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    function smoothstep(t) {
+      t = clamp(t);
+      return t * t * (3.0 - 2.0 * t);
+    }
+
+    function lerp(a, b, t) {
+      return a + (b - a) * t;
+    }
+
+    function lerpRgb(c1, c2, t) {
+      t = clamp(t);
+      return [
+        (c1[0] + (c2[0] - c1[0]) * t) | 0,
+        (c1[1] + (c2[1] - c1[1]) * t) | 0,
+        (c1[2] + (c2[2] - c1[2]) * t) | 0,
+      ];
+    }
+
+    function scaleRgb(c, f) {
+      f = f < 0 ? 0 : f;
+      const r = (c[0] * f) | 0;
+      const g = (c[1] * f) | 0;
+      const b = (c[2] * f) | 0;
+      return [r > 255 ? 255 : r, g > 255 ? 255 : g, b > 255 ? 255 : b];
+    }
+
+    // -----------------------------------------------------------------------
+    // 5 Bioluminescent Ocean Themes (Abyss, Violet, Emerald, Coral, Ghost)
+    // -----------------------------------------------------------------------
+    const THEME_ORDER = ["abyss", "violet", "emerald", "coral", "ghost"];
+
+    const THEMES = {
+      abyss: {
+        bellDeep: [12, 46, 118],
+        bellMid: [28, 152, 236],
+        bellRim: [98, 242, 255],
+        pulsePeak: [224, 254, 255],
+        coreGlow: [122, 212, 255],
+        armDeep: [22, 76, 168],
+        armMid: [64, 196, 252],
+        armHi: [196, 250, 255],
+        tentBase: [24, 96, 186],
+        tentGlow: [106, 246, 255],
+        rayCol: [24, 72, 128],
+        planktonA: [66, 224, 255],
+        planktonB: [132, 178, 255],
+        bubbleCol: [156, 224, 250],
+        hudAccent: [84, 234, 255],
+      },
+      violet: {
+        bellDeep: [56, 16, 114],
+        bellMid: [166, 56, 238],
+        bellRim: [248, 126, 255],
+        pulsePeak: [255, 226, 255],
+        coreGlow: [255, 134, 222],
+        armDeep: [84, 22, 146],
+        armMid: [218, 84, 246],
+        armHi: [255, 206, 255],
+        tentBase: [102, 34, 174],
+        tentGlow: [255, 124, 240],
+        rayCol: [62, 28, 110],
+        planktonA: [236, 118, 255],
+        planktonB: [154, 138, 255],
+        bubbleCol: [224, 182, 255],
+        hudAccent: [234, 118, 255],
+      },
+      emerald: {
+        bellDeep: [8, 66, 78],
+        bellMid: [22, 186, 162],
+        bellRim: [98, 255, 206],
+        pulsePeak: [226, 255, 244],
+        coreGlow: [126, 255, 214],
+        armDeep: [16, 98, 108],
+        armMid: [48, 222, 182],
+        armHi: [196, 255, 232],
+        tentBase: [18, 122, 128],
+        tentGlow: [96, 255, 198],
+        rayCol: [18, 84, 88],
+        planktonA: [74, 255, 198],
+        planktonB: [116, 234, 255],
+        bubbleCol: [168, 248, 230],
+        hudAccent: [76, 248, 194],
+      },
+      coral: {
+        bellDeep: [98, 22, 52],
+        bellMid: [238, 86, 72],
+        bellRim: [255, 178, 102],
+        pulsePeak: [255, 244, 208],
+        coreGlow: [255, 146, 168],
+        armDeep: [128, 28, 68],
+        armMid: [252, 114, 126],
+        armHi: [255, 222, 192],
+        tentBase: [158, 42, 74],
+        tentGlow: [255, 166, 114],
+        rayCol: [92, 34, 58],
+        planktonA: [255, 154, 96],
+        planktonB: [255, 114, 168],
+        bubbleCol: [255, 206, 188],
+        hudAccent: [255, 142, 102],
+      },
+      ghost: {
+        bellDeep: [48, 68, 96],
+        bellMid: [146, 188, 224],
+        bellRim: [234, 246, 255],
+        pulsePeak: [255, 255, 255],
+        coreGlow: [198, 232, 255],
+        armDeep: [68, 92, 124],
+        armMid: [176, 212, 240],
+        armHi: [246, 252, 255],
+        tentBase: [84, 116, 150],
+        tentGlow: [216, 240, 255],
+        rayCol: [44, 68, 96],
+        planktonA: [218, 242, 255],
+        planktonB: [164, 206, 244],
+        bubbleCol: [224, 242, 255],
+        hudAccent: [210, 234, 252],
+      },
+    };
+
+    function lerpTheme(a, b, t) {
+      if (t >= 0.999) return b;
+      if (t <= 0.001) return a;
+      const out = {};
+      for (const key of Object.keys(a)) {
+        out[key] = lerpRgb(a[key], b[key], t);
+      }
+      return out;
+    }
+
+    const _LX = -0.22, _LY = 0.86, _LZ = 0.46;
+    const _LLEN = Math.hypot(_LX, _LY, _LZ);
+    const LIGHT = [_LX / _LLEN, _LY / _LLEN, _LZ / _LLEN];
+
+    // -----------------------------------------------------------------------
+    // Organic Swim Kinematics & Travelling Bioluminescence Wave
+    // -----------------------------------------------------------------------
+    const SWIM_PERIOD = 3.25;
+    const MANUAL_PULSE_DUR = 2.80;
+
+    function swimState(t, manualPulses) {
+      const u = ((t % SWIM_PERIOD) + SWIM_PERIOD) % SWIM_PERIOD / SWIM_PERIOD;
+      let contract;
+      if (u < 0.34) {
+        contract = Math.sin(Math.PI * Math.pow(u / 0.34, 0.78));
+      } else {
+        contract = -0.18 * Math.sin(Math.PI * ((u - 0.34) / 0.66));
+      }
+
+      const surgePhase = (u - 0.14 + 1.0) % 1.0;
+      let surgeY;
+      if (surgePhase < 0.42) {
+        surgeY = 0.11 * Math.sin((surgePhase / 0.42) * Math.PI * 0.5);
+      } else {
+        const gp = (surgePhase - 0.42) / 0.58;
+        surgeY = 0.11 * Math.cos(gp * Math.PI * 0.5) - 0.04 * gp;
+      }
+
+      const entrance = -0.58 * (1.0 - smoothstep(t / 2.2));
+      let wavePos = u * 2.75;
+      let pulseBoost = 0.0;
+      let manualWave = -5.0;
+
+      if (manualPulses && manualPulses.length) {
+        for (let i = 0; i < manualPulses.length; i++) {
+          const lt = t - manualPulses[i];
+          if (lt >= 0.0 && lt < MANUAL_PULSE_DUR) {
+            const mp = lt / MANUAL_PULSE_DUR;
+            if (lt < 0.48) {
+              contract = Math.max(contract, 1.22 * Math.sin(Math.PI * (lt / 0.48)));
+            }
+            surgeY += 0.16 * smoothstep(lt / 0.28) * (1.0 - smoothstep((lt - 0.55) / (MANUAL_PULSE_DUR - 0.55)));
+            const boost = smoothstep(lt / 0.14) * (1.0 - smoothstep((lt - 0.35) / (MANUAL_PULSE_DUR - 0.35)));
+            if (boost > pulseBoost) {
+              pulseBoost = boost;
+              manualWave = mp * 2.85;
+            }
+          }
+        }
+      }
+
+      if (pulseBoost > 0.25) wavePos = manualWave;
+
+      const driftX = 0.14 * Math.sin(t * 0.44) + 0.05 * Math.sin(t * 0.91 + 1.2);
+      const driftZ = 0.09 * Math.cos(t * 0.38 + 0.5);
+      const tiltZ = -0.12 * Math.cos(t * 0.44) - 0.04 * Math.cos(t * 0.91 + 1.2);
+      const tiltX = 0.06 * Math.sin(t * 0.38 + 0.5) + 0.05 * Math.max(0.0, contract);
+
+      return [contract, 0.34 + surgeY + entrance, driftX, driftZ, tiltZ, tiltX, wavePos, pulseBoost];
+    }
+
+    function bioWaveIntensity(coord, wavePos, pulseBoost) {
+      const d = coord - wavePos;
+      const mainBand = Math.exp(-(d * d) / 0.075);
+      const dw = coord - (wavePos - 2.75);
+      const wrapBand = Math.exp(-(dw * dw) / 0.075);
+      return Math.max(mainBand, wrapBand) * (0.68 + 0.72 * pulseBoost);
+    }
+
+    // -----------------------------------------------------------------------
+    // Parametric Sampling Grids (Bell, Clover Gonads, Oral Arms & Tentacles)
+    // -----------------------------------------------------------------------
+    function buildBellGrid() {
+      const pts = [];
+      const vSteps = 28;
+      for (let iv = 0; iv < vSteps; iv++) {
+        const v = (iv + 0.25) / vSteps;
+        const ringN = Math.max(12, Math.round(12 + 52 * Math.pow(Math.sin(v * Math.PI * 0.58), 0.8)));
+        for (let it = 0; it < ringN; it++) {
+          const theta = (it / ringN) * TAU + (iv & 1) * (TAU / (ringN * 2.0));
+          const ct = Math.cos(theta), st = Math.sin(theta);
+          const rib = Math.pow(Math.max(0.0, Math.cos(8.0 * theta)), 5.0);
+          pts.push([v, theta, ct, st, rib]);
+        }
+      }
+      return pts;
+    }
+
+    function buildInnerCore() {
+      const pts = [];
+      for (let lobe = 0; lobe < 4; lobe++) {
+        const baseAng = lobe * (TAU / 4.0) + Math.PI * 0.25;
+        for (let i = 0; i < 28; i++) {
+          const u = (i / 28.0) * TAU;
+          const r = 0.14 + 0.09 * Math.cos(u);
+          const ang = baseAng + 0.42 * Math.sin(u);
+          pts.push([
+            Math.cos(ang) * r,
+            0.22 + 0.10 * Math.cos(u * 2.0) + 0.04 * Math.sin(u),
+            Math.sin(ang) * r,
+            0.72 + 0.28 * (0.5 + 0.5 * Math.cos(u)),
+          ]);
+        }
+      }
+      for (let iy = 0; iy < 10; iy++) {
+        const s = iy / 9.0;
+        for (let k = 0; k < 6; k++) {
+          const ang = k * (TAU / 6.0) + s * 1.2;
+          const rad = lerp(0.08, 0.04, s);
+          pts.push([Math.cos(ang) * rad, lerp(0.26, -0.06, s), Math.sin(ang) * rad, 0.65 + 0.30 * (1.0 - s)]);
+        }
+      }
+      return pts;
+    }
+
+    function buildOralArmSpecs() {
+      return [
+        [0.25, 1.08, 0.0, 1.00],
+        [1.82, 1.18, 1.6, 0.96],
+        [3.39, 1.04, 3.1, 1.02],
+        [4.96, 1.14, 4.7, 0.94],
+      ];
+    }
+
+    function buildTentacleSpecs(rng) {
+      const specs = [];
+      const count = 16;
+      for (let i = 0; i < count; i++) {
+        specs.push([
+          (i / count) * TAU + rng.uniform(-0.08, 0.08),
+          rng.uniform(1.12, 1.66),
+          rng.uniform(0.0, TAU),
+          rng.uniform(1.65, 2.25),
+          rng.uniform(0.16, 0.28),
+        ]);
+      }
+      return specs;
+    }
+
+    // -----------------------------------------------------------------------
+    // Deep-Ocean Environment: God Rays, Plankton, Bubbles & Pulse Sparks
+    // -----------------------------------------------------------------------
+    function drawGodRays(t, w, h, theme, chars, colors, zbuf) {
+      const fade = smoothstep(t / 1.8);
+      if (fade <= 0.02) return;
+      const rays = [
+        [0.18, 0.16, 0.065, 0.42, 0.3],
+        [0.42, 0.14, 0.080, 0.35, 1.8],
+        [0.68, 0.15, 0.070, 0.48, 3.5],
+        [0.86, 0.13, 0.055, 0.38, 5.1],
+      ];
+      const maxRow = (h * 0.78) | 0;
+      for (let r = 0; r < maxRow; r++) {
+        const yNorm = r / Math.max(1, h);
+        const vertFade = Math.pow(1.0 - yNorm / 0.78, 1.65);
+        if (vertFade < 0.06) continue;
+        const rowStart = r * w;
+        for (const [topNx, slant, halfW, spd, ph] of rays) {
+          const sway = 0.03 * Math.sin(t * spd + ph);
+          const centerX = (topNx + sway + slant * yNorm) * w;
+          const span = Math.max(2.0, (halfW * (1.0 + 0.85 * yNorm)) * w);
+          const c0 = Math.max(0, Math.floor(centerX - span));
+          const c1 = Math.min(w - 1, Math.ceil(centerX + span));
+          const pulse = 0.62 + 0.38 * Math.sin(t * (spd * 1.6) + ph + yNorm * 2.2);
+
+          for (let c = c0; c <= c1; c++) {
+            const hVal = ((Math.imul(c, 73856093) ^ Math.imul(r, 19349663)) >>> 0) & 31;
+            if (hVal > 5) continue;
+            const idx = rowStart + c;
+            if (zbuf[idx] > -9.4) continue;
+            const distN = Math.abs(c - centerX) / span;
+            if (distN >= 1.0) continue;
+            const strength = Math.pow(1.0 - distN * distN, 1.4) * vertFade * pulse * fade;
+            if (strength < 0.12) continue;
+            chars[idx] = strength > 0.56 ? ":" : (strength > 0.30 ? "·" : ".");
+            colors[idx] = scaleRgb(theme.rayCol, strength * 0.95);
+            zbuf[idx] = -9.6;
+          }
+        }
+      }
+    }
+
+    class PlanktonField {
+      constructor(rng) {
+        this.motes = [];
+        for (let i = 0; i < 36; i++) {
+          this.motes.push([
+            rng.uniform(0.0, TAU),
+            rng.uniform(0.12, 0.34) * (rng.random() < 0.5 ? -1.0 : 1.0),
+            rng.uniform(0.52, 1.68),
+            rng.uniform(-1.15, 1.25),
+            rng.uniform(0.04, 0.12),
+            rng.uniform(0.0, TAU),
+            rng.uniform(1.4, 3.2),
+            rng.uniform(0.0, TAU),
+            i % 3 === 0,
+          ]);
+        }
+      }
+
+      activeMotes(t, pulseBoost, theme) {
+        const fadeIn = smoothstep(t / 1.6);
+        const out = [];
+        const yMin = -1.20, yMax = 1.28;
+        const ySpan = yMax - yMin;
+
+        for (const [angle0, angSpeed, radius, y0, ySpeed, pPhase, pSpeed, wPhase, alt] of this.motes) {
+          let yOff = (y0 - yMin + t * ySpeed) % ySpan;
+          if (yOff < 0) yOff += ySpan;
+          const y = yMin + yOff;
+          const yNorm = yOff / ySpan;
+          const edgeFade = smoothstep(yNorm / 0.12) * smoothstep((1.0 - yNorm) / 0.14);
+
+          const ang = angle0 + t * angSpeed;
+          const rad = radius + 0.12 * Math.sin(t * 0.75 + wPhase);
+          const wx = Math.cos(ang) * rad;
+          const wz = Math.sin(ang) * (rad * 0.62);
+          const wy = y + 0.04 * Math.sin(t * 1.2 + wPhase);
+
+          const twinkle = 0.20 + 0.80 * Math.pow(0.5 + 0.5 * Math.sin(t * pSpeed + pPhase), 1.8);
+          const glow = clamp(twinkle * (1.0 + 0.45 * pulseBoost) * fadeIn * edgeFade, 0.0, 1.15);
+          if (glow < 0.14) continue;
+          const ch = glow > 0.82 ? "*" : (glow > 0.56 ? "+" : (glow > 0.34 ? "·" : "."));
+          out.push([wx, wy, wz, ch, scaleRgb(alt ? theme.planktonB : theme.planktonA, Math.min(1.0, glow))]);
+        }
+        return out;
+      }
+    }
+
+    class RisingBubbles {
+      constructor(rng) {
+        this.bubbles = [];
+        for (let i = 0; i < 14; i++) {
+          this.bubbles.push([
+            rng.uniform(-1.55, 1.55),
+            rng.uniform(-1.25, 1.20),
+            rng.uniform(-0.75, 0.65),
+            rng.uniform(0.14, 0.26),
+            rng.uniform(0.0, TAU),
+            rng.uniform(1.4, 2.6),
+            rng.choice(["o", "°", "·", "."]),
+          ]);
+        }
+      }
+
+      activeBubbles(t, theme) {
+        const fadeIn = smoothstep((t - 0.6) / 1.5);
+        if (fadeIn <= 0.02) return [];
+        const yMin = -1.25, yMax = 1.28;
+        const ySpan = yMax - yMin;
+        const out = [];
+        for (const [bx, y0, bz, spd, ph, freq, ch] of this.bubbles) {
+          let yOff = (y0 - yMin + t * spd) % ySpan;
+          if (yOff < 0) yOff += ySpan;
+          const y = yMin + yOff;
+          const yn = yOff / ySpan;
+          const fade = smoothstep(yn / 0.12) * smoothstep((1.0 - yn) / 0.14) * fadeIn;
+          if (fade <= 0.08) continue;
+          out.push([
+            bx + 0.06 * Math.sin(t * freq + ph),
+            y,
+            bz + 0.04 * Math.cos(t * freq * 0.8 + ph),
+            ch,
+            scaleRgb(theme.bubbleCol, fade * 0.68),
+          ]);
+        }
+        return out;
+      }
+    }
+
+    class PulseSparkCloud {
+      constructor(rng) {
+        this.seeds = [];
+        for (let i = 0; i < 28; i++) {
+          this.seeds.push([
+            rng.uniform(0.0, TAU),
+            rng.uniform(-0.7, 1.1),
+            rng.uniform(0.32, 0.88),
+            rng.uniform(0.8, 2.2) * (rng.random() < 0.5 ? -1.0 : 1.0),
+            rng.uniform(0.0, TAU),
+          ]);
+        }
+      }
+
+      activeSparks(t, origin, manualPulses, theme) {
+        if (!manualPulses || !manualPulses.length) return [];
+        const [ox, oy, oz] = origin;
+        const out = [];
+        const life = 2.65;
+        for (let pIdx = 0; pIdx < manualPulses.length; pIdx++) {
+          const age = t - manualPulses[pIdx];
+          if (age < 0.0 || age >= life) continue;
+          const p = age / life;
+          const fade = smoothstep(age / 0.15) * (1.0 - smoothstep((p - 0.35) / 0.65));
+          if (fade <= 0.05) continue;
+          for (let k = 0; k < this.seeds.length; k++) {
+            const [theta, phi, spd, swirl, ph] = this.seeds[k];
+            const ang = theta + pIdx * 1.1 + swirl * age * 0.55;
+            const dist = 0.28 + spd * Math.pow(age, 0.72);
+            const wx = ox + Math.cos(ang) * Math.cos(phi) * dist;
+            const wy = oy + Math.sin(phi) * dist * 0.65 + 0.10 * age - 0.06 * (age * age);
+            const wz = oz + Math.sin(ang) * Math.cos(phi) * dist * 0.72;
+            const bright = fade * (0.55 + 0.45 * Math.sin(t * 9.0 + ph + k));
+            if (bright < 0.12) continue;
+            const ch = bright > 0.72 ? "*" : (bright > 0.44 ? "+" : (bright > 0.24 ? "·" : "."));
+            const col = lerpRgb(theme.planktonA, theme.pulsePeak, 0.55 * (1.0 - p));
+            out.push([wx, wy, wz, ch, scaleRgb(col, Math.min(1.0, bright * 1.15))]);
+          }
+        }
+        return out;
+      }
+    }
+
+
+    // -----------------------------------------------------------------------
+    // Background Marine Life: Bioluminescent Fish Schools, Manta Ray & Kelp
+    // -----------------------------------------------------------------------
+    class DeepSeaFish {
+      constructor(rng) {
+        const schoolDefs = [
+          [ 0.56, -0.96,  1.0, 0.28, 4.6, 5, false, -1.2],
+          [-0.28, -1.22, -1.0, 0.22, 5.0, 6, false,  1.4],
+          [-0.72, -0.84,  1.0, 0.32, 4.8, 4, true,  -0.2],
+        ];
+        this.schools = schoolDefs.map(([sy, sz, sdir, spd, spanX, count, isLantern, x0]) => {
+          const members = [];
+          for (let i = 0; i < count; i++) {
+            const dx = -sdir * (i * 0.22 + rng.uniform(-0.04, 0.04));
+            const dy = ((i & 1) === 0 ? 0.09 : -0.09) * (((i + 1) / 2) | 0) + rng.uniform(-0.03, 0.03);
+            const dz = rng.uniform(-0.10, 0.10);
+            const ph = rng.uniform(0.0, TAU);
+            members.push([dx, dy, dz, ph]);
+          }
+          return [sy, sz, sdir, spd, spanX, isLantern, x0, members];
+        });
+      }
+
+      activeFish(t, pulseBoost, theme) {
+        const fadeIn = smoothstep((t - 0.8) / 1.8);
+        if (fadeIn <= 0.03) return [];
+        const out = [];
+        for (const [sy, sz, sdir, spd, spanX, isLantern, x0, members] of this.schools) {
+          const halfSpan = spanX * 0.5;
+          const depthDim = clamp(0.44 + (sz + 1.35) * 0.52, 0.32, 0.72);
+          const baseBody = lerpRgb(theme.rayCol, theme.planktonB, 0.48);
+          const baseEye = lerpRgb(theme.planktonA, theme.pulsePeak, 0.35 * pulseBoost);
+
+          for (const [dx, dy, dz, ph] of members) {
+            let m = (x0 + dx + sdir * t * spd + halfSpan) % spanX;
+            if (m < 0) m += spanX;
+            const travel = m - halfSpan;
+            const edge = smoothstep((halfSpan - Math.abs(travel)) / 0.55);
+            const vis = fadeIn * edge * depthDim * (1.0 + 0.25 * pulseBoost);
+            if (vis <= 0.06) continue;
+            const wy = sy + dy + 0.045 * Math.sin(t * 1.45 + ph) + 0.03 * Math.sin(t * 0.55 + sy);
+            const wz = sz + dz + 0.04 * Math.cos(t * 1.1 + ph);
+            const tailPh = t * (5.2 + 2.8 * pulseBoost) + ph;
+            out.push([
+              travel, wy, wz, sdir, isLantern, tailPh,
+              scaleRgb(baseBody, Math.min(1.0, vis)),
+              scaleRgb(baseEye, Math.min(1.0, vis * (isLantern ? 1.35 : 1.10))),
+            ]);
+          }
+        }
+        return out;
+      }
+    }
+
+    class DistantManta {
+      constructor() {
+        this.tStart = 4.2;
+        this.period = 15.5;
+        this.dur = 7.6;
+      }
+
+      state(t, theme) {
+        if (t < this.tStart) return null;
+        const elapsed = t - this.tStart;
+        const cycle = Math.floor(elapsed / this.period);
+        const localT = elapsed - cycle * this.period;
+        if (localT >= this.dur) return null;
+        const p = localT / this.dur;
+        const env = smoothstep(p / 0.14) * (1.0 - smoothstep((p - 0.84) / 0.16));
+        if (env <= 0.04) return null;
+
+        const dir = (cycle & 1) === 0 ? 1.0 : -1.0;
+        const wx = lerp(-1.85, 1.85, p) * dir;
+        const wy = ((cycle & 1) === 0 ? 0.48 : -0.18) + 0.16 * Math.sin(p * Math.PI) + 0.04 * Math.sin(t * 1.8);
+        const wz = -1.42;
+        const flap = Math.sin(t * 2.15 + cycle * 1.3);
+        const bodyCol = scaleRgb(lerpRgb(theme.rayCol, theme.bellMid, 0.34), env * 0.68);
+        const edgeCol = scaleRgb(lerpRgb(theme.bellMid, theme.planktonA, 0.42), env * 0.78);
+        return [wx, wy, wz, dir, flap, bodyCol, edgeCol];
+      }
+
+      static spriteCells(dir, flap, bodyCol, edgeCol) {
+        if (dir > 0) {
+          if (flap > 0.30) {
+            return [
+              [-3, -1, ".", edgeCol], [-2, -1, "/", edgeCol], [-1, -1, "_", bodyCol],
+              [-6,  0, "~", bodyCol], [-5,  0, "-", bodyCol], [-4,  0, "-", bodyCol],
+              [-3,  0, "<", bodyCol], [-2,  0, "=", bodyCol], [-1,  0, "=", bodyCol],
+              [ 0,  0, "=", bodyCol], [ 1,  0, ">", edgeCol],
+              [-2,  1, "\\", edgeCol], [-1,  1, "`", bodyCol],
+            ];
+          } else if (flap < -0.30) {
+            return [
+              [-2, -1, "/", edgeCol], [-1, -1, ".", bodyCol],
+              [-6,  0, "-", bodyCol], [-5,  0, "~", bodyCol], [-4,  0, "-", bodyCol],
+              [-3,  0, "<", bodyCol], [-2,  0, "=", bodyCol], [-1,  0, "=", bodyCol],
+              [ 0,  0, "=", bodyCol], [ 1,  0, ">", edgeCol],
+              [-3,  1, "`", edgeCol], [-2,  1, "\\", edgeCol], [-1,  1, "-", bodyCol],
+            ];
+          }
+          return [
+            [-2, -1, ".", edgeCol], [-1, -1, "-", bodyCol],
+            [-6,  0, "~", bodyCol], [-5,  0, "-", bodyCol], [-4,  0, "-", bodyCol],
+            [-3,  0, "<", bodyCol], [-2,  0, "=", bodyCol], [-1,  0, "=", bodyCol],
+            [ 0,  0, "=", bodyCol], [ 1,  0, ">", edgeCol],
+            [-2,  1, "`", edgeCol], [-1,  1, "-", bodyCol],
+          ];
+        } else {
+          if (flap > 0.30) {
+            return [
+              [ 1, -1, "_", bodyCol], [ 2, -1, "\\", edgeCol], [ 3, -1, ".", edgeCol],
+              [-1,  0, "<", edgeCol], [ 0,  0, "=", bodyCol], [ 1,  0, "=", bodyCol],
+              [ 2,  0, "=", bodyCol], [ 3,  0, ">", bodyCol],
+              [ 4,  0, "-", bodyCol], [ 5,  0, "-", bodyCol], [ 6,  0, "~", bodyCol],
+              [ 1,  1, "`", bodyCol], [ 2,  1, "/", edgeCol],
+            ];
+          } else if (flap < -0.30) {
+            return [
+              [ 1, -1, ".", bodyCol], [ 2, -1, "\\", edgeCol],
+              [-1,  0, "<", edgeCol], [ 0,  0, "=", bodyCol], [ 1,  0, "=", bodyCol],
+              [ 2,  0, "=", bodyCol], [ 3,  0, ">", bodyCol],
+              [ 4,  0, "-", bodyCol], [ 5,  0, "~", bodyCol], [ 6,  0, "-", bodyCol],
+              [ 1,  1, "-", bodyCol], [ 2,  1, "/", edgeCol], [ 3,  1, "`", edgeCol],
+            ];
+          }
+          return [
+            [ 1, -1, "-", bodyCol], [ 2, -1, ".", edgeCol],
+            [-1,  0, "<", edgeCol], [ 0,  0, "=", bodyCol], [ 1,  0, "=", bodyCol],
+            [ 2,  0, "=", bodyCol], [ 3,  0, ">", bodyCol],
+            [ 4,  0, "-", bodyCol], [ 5,  0, "-", bodyCol], [ 6,  0, "~", bodyCol],
+            [ 1,  1, "-", bodyCol], [ 2,  1, "`", edgeCol],
+          ];
+        }
+      }
+    }
+
+    class AbyssalKelp {
+      constructor() {
+        this.fronds = [
+          [-1.46, -0.78, 0.72, 0.4, 0.85],
+          [-1.30, -0.92, 0.56, 1.9, 0.95],
+          [-1.14, -0.68, 0.44, 3.2, 1.05],
+          [ 1.16, -0.72, 0.48, 2.5, 0.92],
+          [ 1.32, -0.88, 0.64, 0.9, 0.82],
+          [ 1.48, -0.64, 0.76, 4.1, 0.88],
+        ];
+      }
+
+      activePoints(t, theme) {
+        const fadeIn = smoothstep(t / 1.8);
+        if (fadeIn <= 0.04) return [];
+        const out = [];
+        const baseCol = lerpRgb(theme.rayCol, theme.bellDeep, 0.52);
+        const tipCol = lerpRgb(theme.bellMid, theme.planktonA, 0.45);
+        const steps = 14;
+        for (const [bx, bz, height, ph, freq] of this.fronds) {
+          for (let i = 0; i < steps; i++) {
+            const s = i / (steps - 1);
+            const sway = (0.04 + 0.14 * Math.pow(s, 1.35)) * Math.sin(t * freq - s * 2.4 + ph);
+            const slope = Math.cos(t * freq - s * 2.4 + ph);
+            const wx = bx + sway;
+            const wy = -1.22 + s * height;
+            const wz = bz + 0.03 * Math.cos(t * freq * 0.7 + ph + s);
+            const shade = (0.34 + 0.42 * s) * fadeIn;
+            if (i === steps - 1) {
+              const pulse = 0.55 + 0.45 * Math.sin(t * 2.2 + ph);
+              out.push([wx, wy, wz, "·", scaleRgb(tipCol, shade * pulse)]);
+            } else {
+              const ch = Math.abs(slope) > 0.55 ? (slope > 0 ? ")" : "(") : ((i & 1) === 0 ? "|" : ":");
+              const col = lerpRgb(baseCol, tipCol, 0.28 * s);
+              out.push([wx, wy, wz, ch, scaleRgb(col, shade * 0.78)]);
+            }
+          }
+        }
+        return out;
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Main 3D ASCII Jellyfish Scene
+    // -----------------------------------------------------------------------
+    class BioluminescentJellyfishScene {
+      constructor(rawMessage, theme, showHud, showRays) {
+        this.messages = rawMessage
+          .split("|")
+          .map((s) => formatCaptionPhrase(s))
+          .filter(Boolean);
+        this.showRays = Boolean(showRays);
+
+        const tIdx = THEME_ORDER.indexOf(theme);
+        this.themeIdx = tIdx >= 0 ? tIdx : 0;
+        this._prevTheme = THEMES[this.themeName];
+        this._themeBlendStart = -10.0;
+        this._themeBlendDur = 0.65;
+
+        this.showHud = showHud;
+        this._hudAlpha = showHud ? 1.0 : 0.0;
+        this.autoOrbit = true;
+        this.userYawTarget = 0.0;
+        this.userYaw = 0.0;
+        this._lastT = null;
+        this.manualPulses = [];
+        this._statusText = "";
+        this._statusUntil = -1.0;
+
+        this.rng = makeRng(108);
+        this.bellGrid = buildBellGrid();
+        this.innerCore = buildInnerCore();
+        this.oralArms = buildOralArmSpecs();
+        this.tentacles = buildTentacleSpecs(this.rng);
+        this.plankton = new PlanktonField(this.rng);
+        this.bubbles = new RisingBubbles(this.rng);
+        this.sparks = new PulseSparkCloud(this.rng);
+        this.fish = new DeepSeaFish(this.rng);
+        this.manta = new DistantManta();
+        this.kelp = new AbyssalKelp();
+
+        this._bufSize = 0;
+        this._chars = [];
+        this._colors = [];
+        this._zbuf = new Float32Array(0);
+      }
+
+      get themeName() {
+        return THEME_ORDER[this.themeIdx];
+      }
+
+      _currentTheme(t) {
+        const target = THEMES[this.themeName];
+        const blend = smoothstep((t - this._themeBlendStart) / this._themeBlendDur);
+        return lerpTheme(this._prevTheme, target, blend);
+      }
+
+      _notify(text, t, dur = 2.0) {
+        this._statusText = text;
+        this._statusUntil = t + dur;
+      }
+
+      cycleTheme(t) {
+        this._prevTheme = this._currentTheme(t);
+        this.themeIdx = (this.themeIdx + 1) % THEME_ORDER.length;
+        this._themeBlendStart = t;
+        this._notify(`theme: ${this.themeName}`, t);
+      }
+
+      triggerPulse(t) {
+        this.manualPulses.push(t);
+        this.manualPulses = this.manualPulses.filter((pt) => (t - pt) < 3.2);
+        this._notify("bioluminescent pulse ~", t, 1.5);
+      }
+
+      nudgeYaw(delta, t) {
+        this.userYawTarget = clamp(this.userYawTarget + delta, -Math.PI, Math.PI);
+        const deg = Math.round((this.userYawTarget * 180) / Math.PI);
+        this._notify(`angle ${deg >= 0 ? "+" : ""}${deg} deg`, t, 1.4);
+      }
+
+      toggleOrbit(t) {
+        if (Math.abs(this.userYawTarget) > 0.05) {
+          this.userYawTarget = 0.0;
+          this.autoOrbit = true;
+          this._notify("camera recentered", t, 1.5);
+        } else {
+          this.autoOrbit = !this.autoOrbit;
+          this._notify(this.autoOrbit ? "orbit on" : "orbit paused", t, 1.5);
+        }
+      }
+
+      toggleHud(t) {
+        this.showHud = !this.showHud;
+        if (this.showHud) this._notify("hud on", t, 1.2);
+        syncControlButtons();
+      }
+
+      resetState() {
+        this.manualPulses = [];
+        this._themeBlendStart = -10.0;
+        this._prevTheme = THEMES[this.themeName];
+        this._lastT = null;
+        this._statusUntil = -1.0;
+      }
+
+      _activeCaption(t) {
+        if (!this.messages.length || t < 3.6) return ["", 0.0, 0];
+        const elapsed = t - 3.6;
+        if (this.messages.length === 1) {
+          const msg = this.messages[0];
+          return [msg, smoothstep(elapsed / 1.5), ((msg.length * smoothstep(elapsed / 1.35)) | 0) + 1];
+        }
+        const msgPeriod = 6.2;
+        const idx = Math.floor(elapsed / msgPeriod) % this.messages.length;
+        const localT = elapsed - Math.floor(elapsed / msgPeriod) * msgPeriod;
+        const msg = this.messages[idx];
+        const vis = smoothstep(localT / 1.05) * (1.0 - smoothstep((localT - 5.05) / 0.90));
+        return [msg, vis, ((msg.length * smoothstep(localT / 1.25)) | 0) + 1];
+      }
+
+      renderToBuffer(t, width, height, cellAspect) {
+        const dt = (this._lastT === null || t < this._lastT) ? (1.0 / 60.0) : clamp(t - this._lastT, 0.001, 0.25);
+        this._lastT = t;
+
+        this.userYaw = lerp(this.userYaw, this.userYawTarget, 1.0 - Math.exp(-dt * 8.5));
+        this._hudAlpha = lerp(this._hudAlpha, this.showHud ? 1.0 : 0.0, 1.0 - Math.exp(-dt * 10.0));
+        if (this.manualPulses.length) {
+          this.manualPulses = this.manualPulses.filter((pt) => (t - pt) < 3.2);
+        }
+
+        const theme = this._currentTheme(t);
+        const size = width * height;
+        if (this._bufSize !== size) {
+          this._bufSize = size;
+          this._chars = new Array(size);
+          this._colors = new Array(size);
+          this._zbuf = new Float32Array(size);
+        }
+        const chars = this._chars;
+        const colors = this._colors;
+        const zbuf = this._zbuf;
+        for (let i = 0; i < size; i++) {
+          chars[i] = " ";
+          zbuf[i] = -1e9;
+        }
+
+        const scaleH = (height - 4) / (1.50 * (cellAspect / 0.50));
+        const scaleW = (width - 4) / 2.85;
+        const scale = Math.max(8.0, Math.min(scaleH, scaleW));
+        const scaleY = scale * cellAspect;
+        const cx = width * 0.50;
+        const cy = height * 0.48;
+
+        const [contract, swimY, driftX, driftZ, tiltZ, tiltX, wavePos, pulseBoost] = swimState(t, this.manualPulses);
+
+        const orbitFade = this.autoOrbit ? smoothstep(t / 2.2) : 0.0;
+        const autoYaw = (0.22 * Math.sin(t * 0.28) + 0.06 * Math.sin(t * 0.61)) * orbitFade;
+        const camYaw = autoYaw + this.userYaw;
+        const camPitch = 0.065 * Math.sin(t * 0.24 + 0.8) * orbitFade;
+        const cyaw = Math.cos(camYaw), syaw = Math.sin(camYaw);
+        const cpitch = Math.cos(camPitch), spitch = Math.sin(camPitch);
+
+        const ctz = Math.cos(tiltZ), stz = Math.sin(tiltZ);
+        const ctxB = Math.cos(tiltX), stxB = Math.sin(tiltX);
+
+        const _ltx = LIGHT[0];
+        const _lty = LIGHT[1] * cpitch + LIGHT[2] * spitch;
+        const _ltz = -LIGHT[1] * spitch + LIGHT[2] * cpitch;
+        const lx = _ltx * cyaw - _ltz * syaw;
+        const ly = _lty;
+        const lz = _ltx * syaw + _ltz * cyaw;
+
+        const toWorldBody = (bx, by, bz) => {
+          const x1 = bx * ctz - by * stz;
+          const y1 = bx * stz + by * ctz;
+          const y2 = y1 * ctxB - bz * stxB;
+          const z2 = y1 * stxB + bz * ctxB;
+          return [x1 + driftX, y2 + swimY, z2 + driftZ];
+        };
+
+        const project = (wx, wy, wz) => {
+          const rx = wx * cyaw + wz * syaw;
+          const tz = -wx * syaw + wz * cyaw;
+          const ry = wy * cpitch - tz * spitch;
+          const rz = wy * spitch + tz * cpitch;
+          const rzC = rz < -1.6 ? -1.6 : (rz > 1.6 ? 1.6 : rz);
+          const persp = 1.0 / (1.0 - rzC * 0.088);
+          return [
+            (cx + rx * persp * scale + 0.5) | 0,
+            (cy - ry * persp * scaleY + 0.5) | 0,
+            rz,
+          ];
+        };
+
+        const plot = (wx, wy, wz, ch, col, zBias = 0.0) => {
+          const [scol, srow, rz] = project(wx, wy, wz);
+          if (scol >= 0 && scol < width && srow >= 0 && srow < height) {
+            const idx = srow * width + scol;
+            const zVal = rz + zBias;
+            if (zVal > zbuf[idx]) {
+              zbuf[idx] = zVal;
+              chars[idx] = ch;
+              colors[idx] = col;
+            }
+          }
+        };
+
+        const bellVis = smoothstep(t / 1.35);
+        const armVis = smoothstep((t - 0.55) / 1.55);
+        const tentVis = smoothstep((t - 0.85) / 1.75);
+
+        // 1. Translucent Inner Glowing Core (4-leaf clover gonads)
+        if (bellVis > 0.04) {
+          const corePulse = 0.65 + 0.35 * bioWaveIntensity(0.28, wavePos, pulseBoost);
+          const coreScaleR = 1.0 - 0.14 * Math.max(0.0, contract);
+          const coreScaleY = 1.0 + 0.10 * Math.max(0.0, contract);
+          for (let i = 0; i < this.innerCore.length; i++) {
+            const [ix, iy, iz, gw] = this.innerCore[i];
+            const [wx, wy, wz] = toWorldBody(ix * coreScaleR, iy * coreScaleY, iz * coreScaleR);
+            const glow = clamp(gw * corePulse * bellVis, 0.15, 1.0);
+            let col = lerpRgb(theme.bellMid, theme.coreGlow, glow);
+            if (pulseBoost > 0.15) col = lerpRgb(col, theme.pulsePeak, pulseBoost * 0.45);
+            const ch = glow > 0.84 ? "*" : (glow > 0.62 ? "o" : (glow > 0.42 ? "+" : "·"));
+            plot(wx, wy, wz, ch, scaleRgb(col, glow), 0.04);
+          }
+        }
+
+        // 2. Translucent 3D Sculpted Bell / Umbrella
+        if (bellVis > 0.03) {
+          const bellRampMax = BELL_RAMP.length - 1;
+          const ribRampMax = RIB_RAMP.length - 1;
+          const cPos = Math.max(-0.22, contract);
+          const domeStretch = 1.0 + 0.17 * Math.max(0.0, contract);
+
+          for (let i = 0; i < this.bellGrid.length; i++) {
+            const [v, theta, ct, st, rib] = this.bellGrid[i];
+            const baseR = Math.pow(Math.sin(v * Math.PI * 0.63), 0.78) * 0.72;
+            const squeeze = 1.0 - 0.27 * cPos * Math.pow(v, 1.55);
+            const scallop = 1.0 + 0.048 * Math.cos(8.0 * theta) * Math.pow(v, 2.2);
+            const marginFlutter = 0.022 * Math.sin(8.0 * theta + t * 2.8) * (v * v * v);
+            const rad = baseR * squeeze * scallop + marginFlutter;
+
+            let bellY = (0.56 * Math.cos(v * Math.PI * 0.54) - 0.04 * (v * v)) * domeStretch;
+            bellY += 0.025 * Math.sin(8.0 * theta) * Math.pow(v, 2.6);
+
+            const [wx, wy, wz] = toWorldBody(rad * ct, bellY, rad * st);
+            const [scol, srow, rzCam] = project(wx, wy, wz);
+            if (scol < 0 || scol >= width || srow < 0 || srow >= height) continue;
+
+            const nyLoc = Math.cos(v * Math.PI * 0.52);
+            const nrLoc = Math.sin(v * Math.PI * 0.52);
+            const nxLoc = nrLoc * ct;
+            const nzLoc = nrLoc * st;
+
+            const nx1 = nxLoc * ctz - nyLoc * stz;
+            const ny1 = nxLoc * stz + nyLoc * ctz;
+            const ny2 = ny1 * ctxB - nzLoc * stxB;
+            const nz2 = ny1 * stxB + nzLoc * ctxB;
+
+            const tzN = -nx1 * syaw + nz2 * cyaw;
+            const nzCam = ny2 * spitch + tzN * cpitch;
+            const fresnel = Math.pow(1.0 - clamp(Math.abs(nzCam), 0.0, 1.0), 1.65);
+
+            const isFront = nzCam >= -0.08;
+            if (isFront && fresnel < 0.22 && rib < 0.28 && v < 0.84) {
+              if ((((v * 28) | 0) + ((theta * 12) | 0)) % 3 !== 0) continue;
+            }
+
+            const idx = srow * width + scol;
+            const zDraw = rzCam + ((rib > 0.35 || v > 0.88 || fresnel > 0.42) ? 0.08 : -0.02);
+            if (zDraw <= zbuf[idx]) continue;
+
+            const ndotl = Math.max(0.0, nx1 * lx + ny2 * ly + nz2 * lz);
+            const waveGlow = bioWaveIntensity(v, wavePos, pulseBoost);
+            const rimBand = smoothstep((v - 0.80) / 0.20) * 0.52;
+
+            let lum =
+              0.16 +
+              0.34 * ndotl +
+              0.52 * fresnel +
+              0.42 * rib * (0.45 + 0.55 * waveGlow) +
+              rimBand * (0.55 + 0.45 * waveGlow) +
+              0.38 * waveGlow;
+            if (!isFront) lum *= 0.52;
+            lum = clamp(lum, 0.08, 1.0);
+
+            const col =
+              lum < 0.42 ? lerpRgb(theme.bellDeep, theme.bellMid, lum / 0.42) :
+              lum < 0.78 ? lerpRgb(theme.bellMid, theme.bellRim, (lum - 0.42) / 0.36) :
+                           lerpRgb(theme.bellRim, theme.pulsePeak, (lum - 0.78) / 0.22);
+
+            zbuf[idx] = zDraw;
+            chars[idx] = (rib > 0.45 || v > 0.90) ? RIB_RAMP[(lum * ribRampMax) | 0] : BELL_RAMP[(lum * bellRampMax) | 0];
+            colors[idx] = scaleRgb(col, bellVis);
+          }
+        }
+
+        // 3. 4 Frilly Silk Oral Arms
+        if (armVis > 0.03) {
+          const armRampMax = ARM_RAMP.length - 1;
+          const armSteps = 36;
+          for (const [baseAng, length, phase, wScale] of this.oralArms) {
+            const ca0 = Math.cos(baseAng), sa0 = Math.sin(baseAng);
+            for (let i = 0; i < armSteps; i++) {
+              const s = i / (armSteps - 1);
+              if (s > armVis * 1.08) break;
+              const wavePh = t * 2.15 - s * 4.4 + phase;
+              const swayAmp = (0.04 + 0.22 * Math.pow(s, 1.35)) * (1.0 + 0.35 * pulseBoost);
+              const helixAng = baseAng + s * 2.6 + 0.5 * Math.sin(wavePh);
+
+              const rOff = 0.11 * (1.0 - 0.35 * s) + 0.05 * Math.sin(wavePh * 1.2);
+              const bx = ca0 * rOff + Math.sin(wavePh) * swayAmp * Math.cos(baseAng + 0.6);
+              const bz = sa0 * rOff + Math.cos(wavePh * 0.88) * swayAmp * Math.sin(baseAng + 0.6);
+              const by = 0.04 - s * length;
+
+              const ribbonW = (0.095 * Math.sin(Math.PI * Math.pow(s, 0.65)) * (1.0 - 0.35 * s) + 0.018) * wScale;
+              const twX = -Math.sin(helixAng), twZ = Math.cos(helixAng);
+              const bio = bioWaveIntensity(0.92 + s * 1.35, wavePos, pulseBoost);
+
+              for (const u of [-1.0, 0.0, 1.0]) {
+                if (s > 0.85 && u !== 0.0) continue;
+                const frill = 0.022 * Math.sin(s * 24.0 + u * 2.0 + t * 3.5);
+                const [wx, wy, wz] = toWorldBody(bx + twX * (u * ribbonW + frill), by, bz + twZ * (u * ribbonW + frill));
+                const edgeGlow = u !== 0.0 ? 0.34 : 0.12;
+                const taperFade = 1.0 - 0.45 * Math.pow(s, 1.6);
+                const lum = clamp((0.28 + edgeGlow + 0.56 * bio) * taperFade, 0.10, 0.99);
+                const col =
+                  lum < 0.48 ? lerpRgb(theme.armDeep, theme.armMid, lum / 0.48) :
+                  lum < 0.80 ? lerpRgb(theme.armMid, theme.armHi, (lum - 0.48) / 0.32) :
+                               lerpRgb(theme.armHi, theme.pulsePeak, (lum - 0.80) / 0.20);
+                const ch = (u !== 0.0 && lum > 0.52)
+                  ? ((i & 1) === 0 ? "~" : (u < 0 ? "(" : ")"))
+                  : ARM_RAMP[(lum * armRampMax) | 0];
+                plot(wx, wy, wz, ch, scaleRgb(col, armVis), 0.02);
+              }
+            }
+          }
+        }
+
+        // 4. 16 Long Trailing Bioluminescent Tentacles
+        if (tentVis > 0.03) {
+          const rimR = 0.64 * (1.0 - 0.26 * Math.max(-0.20, contract));
+          const domeStretch = 1.0 + 0.17 * Math.max(0.0, contract);
+          const rimY = -0.04 * domeStretch;
+          const tentSteps = 48;
+
+          for (const [ang, length, phase, freq, amp] of this.tentacles) {
+            const ca = Math.cos(ang), sa = Math.sin(ang);
+            const txPerp = -sa, tzPerp = ca;
+            for (let i = 0; i < tentSteps; i++) {
+              const s = i / (tentSteps - 1);
+              if (s > tentVis * 1.06) break;
+
+              const wPh = t * freq - s * 4.6 + phase;
+              const flare = (1.0 - 0.16 * Math.max(0.0, contract)) * (1.0 + 0.24 * Math.sin(s * Math.PI * 0.72));
+              const rCur = rimR * flare * (1.0 - 0.16 * s);
+              const lat = Math.sin(wPh) * amp * Math.pow(s, 1.18);
+              const radWave = Math.cos(wPh * 0.80) * (amp * 0.70) * Math.pow(s, 1.22);
+              const currentX = 0.14 * Math.sin(t * 0.65 - s * 2.2) * Math.pow(s, 1.35);
+
+              const [wx, wy, wz] = toWorldBody(
+                ca * (rCur + radWave) + txPerp * lat + currentX,
+                rimY - s * length,
+                sa * (rCur + radWave) + tzPerp * lat
+              );
+              const bio = bioWaveIntensity(1.0 + s * 1.55, wavePos, pulseBoost);
+              const taper = 1.0 - 0.54 * Math.pow(s, 1.45);
+              const lum = clamp((0.36 + 0.64 * bio) * taper, 0.12, 1.0);
+              const col = lum < 0.66
+                ? lerpRgb(theme.tentBase, theme.tentGlow, lum / 0.66)
+                : lerpRgb(theme.tentGlow, theme.pulsePeak, (lum - 0.66) / 0.34);
+
+              let ch;
+              if (bio > 0.58 && (i % 3 === 0)) {
+                ch = lum > 0.74 ? "*" : "+";
+              } else if (s > 0.88) {
+                ch = lum < 0.30 ? "." : "·";
+              } else {
+                const slope = Math.cos(wPh) * amp * 2.6 + 0.18 * Math.cos(t * 0.65 - s * 2.2);
+                if (Math.abs(slope) > 0.34) ch = slope < 0 ? "/" : "\\";
+                else if (lum > 0.50) ch = (i & 1) === 0 ? "|" : (slope < 0 ? "(" : ")");
+                else if (lum > 0.28) ch = (i & 1) === 0 ? ":" : "|";
+                else ch = "·";
+              }
+              plot(wx, wy, wz, ch, scaleRgb(col, tentVis));
+            }
+          }
+        }
+
+        // 5. Pulse Spark Cloud
+        const sparks = this.sparks.activeSparks(t, [driftX, swimY + 0.10, driftZ], this.manualPulses, theme);
+        for (let i = 0; i < sparks.length; i++) {
+          const [sx, sy, sz, sch, scol] = sparks[i];
+          plot(sx, sy, sz, sch, scol, 0.18);
+        }
+
+        // 6. Spiraling 3D Plankton
+        const motes = this.plankton.activeMotes(t, pulseBoost, theme);
+        for (let i = 0; i < motes.length; i++) {
+          const [px, py, pz, pch, pcol] = motes[i];
+          plot(px, py, pz, pch, pcol);
+        }
+
+        // 7. Rising Ocean Bubbles
+        const bubbles = this.bubbles.activeBubbles(t, theme);
+        for (let i = 0; i < bubbles.length; i++) {
+          const [bx, by, bz, bch, bcol] = bubbles[i];
+          plot(bx, by, bz, bch, bcol);
+        }
+
+        // 7b. Background Deep-Sea Fish Schools
+        const fishList = this.fish.activeFish(t, pulseBoost, theme);
+        for (let i = 0; i < fishList.length; i++) {
+          const [fwx, fwy, fwz, fdir, isLantern, tailPh, fbody, feye] = fishList[i];
+          const [fcol, frow, frz] = project(fwx, fwy, fwz);
+          const fzDraw = frz - 0.05;
+          const wag = Math.sin(tailPh);
+          let glyphs;
+          if (fdir > 0) {
+            const tailCh = wag > 0.0 ? ">" : "}";
+            const eyeCh = isLantern ? "°" : ">";
+            glyphs = [[-1, tailCh, fbody], [0, "<", fbody], [1, eyeCh, feye]];
+            if (isLantern) glyphs.push([2, ">", fbody]);
+          } else {
+            const tailCh = wag > 0.0 ? "<" : "{";
+            const eyeCh = isLantern ? "°" : "<";
+            glyphs = [[-1, eyeCh, feye], [0, ">", fbody], [1, tailCh, fbody]];
+            if (isLantern) glyphs.unshift([-2, "<", fbody]);
+          }
+          for (const [dc, gch, gcol] of glyphs) {
+            const ci = fcol + dc;
+            if (ci >= 0 && ci < width && frow >= 0 && frow < height) {
+              const idx = frow * width + ci;
+              if (fzDraw > zbuf[idx]) {
+                zbuf[idx] = fzDraw;
+                chars[idx] = gch;
+                colors[idx] = gcol;
+              }
+            }
+          }
+        }
+
+        // 7c. Distant Manta Ray
+        const mantaSt = this.manta.state(t, theme);
+        if (mantaSt) {
+          const [mwx, mwy, mwz, mdir, mflap, mbody, medge] = mantaSt;
+          const [mcol, mrow, mrz] = project(mwx, mwy, mwz);
+          const mzDraw = mrz - 0.15;
+          for (const [dc, dr, mch, mrgb] of DistantManta.spriteCells(mdir, mflap, mbody, medge)) {
+            const ci = mcol + dc;
+            const ri = mrow + dr;
+            if (ci >= 0 && ci < width && ri >= 0 && ri < height) {
+              const idx = ri * width + ci;
+              if (mzDraw > zbuf[idx]) {
+                zbuf[idx] = mzDraw;
+                chars[idx] = mch;
+                colors[idx] = mrgb;
+              }
+            }
+          }
+        }
+
+        // 7d. Abyssal Kelp Fronds
+        const kelpPts = this.kelp.activePoints(t, theme);
+        for (let i = 0; i < kelpPts.length; i++) {
+          const [kx, ky, kz, kch, kcol] = kelpPts[i];
+          plot(kx, ky, kz, kch, kcol, -0.10);
+        }
+
+        // 8. Subtle Overhead God Rays
+        if (this.showRays) {
+          drawGodRays(t, width, height, theme, chars, colors, zbuf);
+        }
+
+        let letterCount = 0;
+        for (let i = 0; i < size; i++) {
+          if (chars[i] !== " ") letterCount++;
+        }
+
+        // 9. Poetic Caption
+        const [msg, msgVis, reveal] = this._activeCaption(t);
+        if (msgVis > 0.03 && msg) {
+          const msgRow = Math.max(1, height - 3);
+          const startCol = Math.max(0, ((width - msg.length) / 2) | 0);
+          const captionCol = scaleRgb(lerpRgb([228, 240, 250], theme.bellRim, 0.35), msgVis);
+          const shown = Math.min(msg.length, reveal);
+          for (let i = 0; i < shown; i++) {
+            const ch = msg[i];
+            const colI = startCol + i;
+            if (colI >= 0 && colI < width && ch !== " ") {
+              const idx = msgRow * width + colI;
+              chars[idx] = ch;
+              colors[idx] = captionCol;
+            }
+          }
+        }
+
+        // 10. Subtle Corner HUD
+        const writeText = (row, col, text, colRgb) => {
+          if (row < 0 || row >= height) return;
+          for (let i = 0; i < text.length; i++) {
+            const x = col + i;
+            if (x >= 0 && x < width) {
+              const idx = row * width + x;
+              chars[idx] = text[i];
+              colors[idx] = colRgb;
+            }
+          }
+        };
+
+        if (this._hudAlpha > 0.04) {
+          const ha = this._hudAlpha;
+          const hudDim = scaleRgb([128, 144, 162], ha);
+          const hudAccent = scaleRgb(theme.hudAccent, ha);
+
+          const timerStr = `t ${t.toFixed(2).padStart(5, " ")}s`;
+          writeText(0, width - timerStr.length - 2, timerStr, hudDim);
+
+          if (this._statusText && t < this._statusUntil) {
+            const stFade = smoothstep((this._statusUntil - t) / 0.55);
+            writeText(0, 2, this._statusText, scaleRgb(hudAccent, stFade));
+          }
+
+          if (height >= 12) {
+            const depthM = (420 + 18 * Math.sin(t * 0.25) - (swimY - 0.34) * 35) | 0;
+            const bioPct = clamp(42 + 48 * Math.max(0.0, contract) + 32 * pulseBoost, 10, 100) | 0;
+            const stat1 = `depth ${depthM}m`;
+            const stat2 = `biolum ${bioPct}%`;
+            const stat3 = `letters ${letterCount.toLocaleString("en-US")}  |  theme ${this.themeName}`;
+            writeText(height - 2, 2, stat1, hudDim);
+            writeText(height - 2, 2 + stat1.length + 4, stat2, bioPct > 75 ? hudAccent : hudDim);
+            writeText(height - 1, 2, stat3, hudDim);
+          }
+        }
+
+        return { chars, colors };
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // High-DPI Monospace Canvas Setup (60 FPS via requestAnimationFrame)
+    // -----------------------------------------------------------------------
+    const canvas = document.getElementById("stage");
+    const ctx = canvas.getContext("2d", { alpha: false });
+    const controlsEl = document.getElementById("controls");
+    const restoreHudEl = document.getElementById("restore-hud");
+
+    const scene = new BioluminescentJellyfishScene(
+      paramMsg !== null ? paramMsg : DEFAULT_MESSAGE,
+      paramTheme,
+      !paramNoHud,
+      paramShowRays
+    );
+
+    let gridW = 100;
+    let gridH = 44;
+    let charW = 8;
+    let charH = 16;
+    let fontSize = 14;
+    let offsetX = 0;
+    let offsetY = 0;
+    let fontSpec = "";
+
+    function syncControlButtons() {
+      if (scene.showHud) {
+        controlsEl.classList.remove("hidden");
+        restoreHudEl.classList.remove("visible");
+      } else {
+        controlsEl.classList.add("hidden");
+        restoreHudEl.classList.add("visible");
+      }
+    }
+    syncControlButtons();
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+
+      canvas.width = Math.max(1, Math.floor(vw * dpr));
+      canvas.height = Math.max(1, Math.floor(vh * dpr));
+      canvas.style.width = `${vw}px`;
+      canvas.style.height = `${vh}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const targetFont = Math.min(16, Math.max(9.5, Math.min(vw / 68, vh / 44)));
+      fontSize = Math.round(targetFont * 2) / 2;
+      fontSpec = `${fontSize}px "JetBrains Mono", "Cascadia Code", "Fira Code", "Consolas", "DejaVu Sans Mono", "Courier New", monospace`;
+      ctx.font = fontSpec;
+      charW = ctx.measureText("M").width;
+      charH = Math.round(fontSize * 1.18);
+
+      gridW = Math.max(40, Math.floor(vw / charW));
+      gridH = Math.max(24, Math.floor(vh / charH));
+      offsetX = Math.floor((vw - gridW * charW) * 0.5);
+      offsetY = Math.floor((vh - gridH * charH) * 0.5);
+    }
+
+    window.addEventListener("resize", resize);
+    resize();
+
+    let t0 = performance.now();
+    const nowSec = () => (performance.now() - t0) / 1000.0;
+
+    function triggerAction(action) {
+      const t = nowSec();
+      if (action === "pulse") scene.triggerPulse(t);
+      else if (action === "theme") scene.cycleTheme(t);
+      else if (action === "orbit") scene.toggleOrbit(t);
+      else if (action === "hud") scene.toggleHud(t);
+      else if (action === "replay") {
+        t0 = performance.now();
+        scene.resetState();
+      }
+    }
+
+    controlsEl.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-action]");
+      if (btn) {
+        e.stopPropagation();
+        triggerAction(btn.dataset.action);
+      }
+    });
+    restoreHudEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      triggerAction("hud");
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = nowSec();
+      const k = e.key.toLowerCase();
+      if (e.code === "Space" || k === " ") {
+        e.preventDefault();
+        scene.triggerPulse(t);
+      } else if (k === "c") {
+        scene.cycleTheme(t);
+      } else if (e.key === "ArrowLeft" || k === "a") {
+        e.preventDefault();
+        scene.nudgeYaw(-0.22, t);
+      } else if (e.key === "ArrowRight" || k === "d") {
+        e.preventDefault();
+        scene.nudgeYaw(0.22, t);
+      } else if (k === "o" || k === "0") {
+        scene.toggleOrbit(t);
+      } else if (k === "h") {
+        scene.toggleHud(t);
+      } else if (k === "r") {
+        t0 = performance.now();
+        scene.resetState();
+      }
+    });
+
+    let pointerDown = false;
+    let pointerStartX = 0;
+    let pointerLastX = 0;
+    let pointerMoved = false;
+
+    canvas.addEventListener("pointerdown", (e) => {
+      pointerDown = true;
+      pointerStartX = e.clientX;
+      pointerLastX = e.clientX;
+      pointerMoved = false;
+      canvas.classList.add("dragging");
+      canvas.setPointerCapture(e.pointerId);
+    });
+
+    canvas.addEventListener("pointermove", (e) => {
+      if (!pointerDown) return;
+      const dx = e.clientX - pointerLastX;
+      pointerLastX = e.clientX;
+      if (Math.abs(e.clientX - pointerStartX) > 6) pointerMoved = true;
+      if (pointerMoved) {
+        const yawDelta = (dx / Math.max(240, window.innerWidth)) * 2.2;
+        scene.userYawTarget = clamp(scene.userYawTarget + yawDelta, -Math.PI, Math.PI);
+      }
+    });
+
+    const endPointer = (e) => {
+      if (!pointerDown) return;
+      pointerDown = false;
+      canvas.classList.remove("dragging");
+      if (!pointerMoved) scene.triggerPulse(nowSec());
+      try {
+        canvas.releasePointerCapture(e.pointerId);
+      } catch (_) {}
+    };
+    canvas.addEventListener("pointerup", endPointer);
+    canvas.addEventListener("pointercancel", endPointer);
+
+    // -----------------------------------------------------------------------
+    // 60 FPS Render Loop
+    // -----------------------------------------------------------------------
+    function frame() {
+      const t = nowSec();
+      const cellAspect = charW / charH;
+      const { chars, colors } = scene.renderToBuffer(t, gridW, gridH, cellAspect);
+
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+
+      ctx.font = fontSpec;
+      ctx.textBaseline = "top";
+
+      let lastColor = "";
+      for (let r = 0; r < gridH; r++) {
+        const y = offsetY + r * charH;
+        const rowStart = r * gridW;
+        for (let c = 0; c < gridW; c++) {
+          const idx = rowStart + c;
+          const ch = chars[idx];
+          if (ch === " ") continue;
+          const col = colors[idx];
+          const css = `rgb(${col[0]},${col[1]},${col[2]})`;
+          if (css !== lastColor) {
+            ctx.fillStyle = css;
+            lastColor = css;
+          }
+          ctx.fillText(ch, offsetX + c * charW, y);
+        }
+      }
+
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  })();
+  </script>
+</body>
+</html>

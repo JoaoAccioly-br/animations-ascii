@@ -1,0 +1,1901 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Sakura Moonlight — 3D ASCII Cherry Blossom</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000000;
+      overflow: hidden;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+      font-family: "JetBrains Mono", "Cascadia Code", "Fira Code", "Consolas", "DejaVu Sans Mono", "Courier New", monospace;
+    }
+    #stage {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: grab;
+    }
+    #stage.dragging {
+      cursor: grabbing;
+    }
+    #controls {
+      position: fixed;
+      right: 14px;
+      bottom: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 10px;
+      z-index: 10;
+      transition: opacity 0.25s ease;
+    }
+    #controls.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    #controls button {
+      background: transparent;
+      border: none;
+      color: rgb(118, 112, 134);
+      font-family: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      padding: 2px 4px;
+      transition: color 0.15s ease;
+    }
+    #controls button:hover,
+    #controls button:focus-visible {
+      color: rgb(246, 178, 210);
+      outline: none;
+    }
+    #restore-hud {
+      position: fixed;
+      right: 12px;
+      bottom: 8px;
+      background: transparent;
+      border: none;
+      color: rgba(140, 134, 152, 0.28);
+      font-family: inherit;
+      font-size: 11px;
+      cursor: pointer;
+      padding: 4px 6px;
+      z-index: 10;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease, color 0.15s ease;
+    }
+    #restore-hud.visible {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    #restore-hud:hover {
+      color: rgb(246, 178, 210);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+
+  <div id="controls" aria-label="Controles da animação">
+    <button type="button" data-action="wind">[space] wind</button>
+    <button type="button" data-action="theme">[c] theme</button>
+    <button type="button" data-action="lanterns">[l] lanterns</button>
+    <button type="button" data-action="orbit">[o] orbit</button>
+    <button type="button" data-action="hud">[h] hud</button>
+    <button type="button" data-action="replay">[r] replay</button>
+  </div>
+  <button id="restore-hud" type="button" title="Mostrar HUD (h)">[h]</button>
+
+  <script>
+  (() => {
+    "use strict";
+
+    // -----------------------------------------------------------------------
+    // URL Parameters (?msg=SAKURA-MOON|NOITE-DE-LUAR&theme=midnight&lanterns=1&nohud=1)
+    // -----------------------------------------------------------------------
+    const params = new URLSearchParams(window.location.search);
+    const paramMsg = params.get("msg");
+
+    function formatCaptionPhrase(raw) {
+      const normalized = raw.replace(/[-_]+/g, " ").trim();
+      if (!normalized) return "";
+      const words = normalized.split(/\s+/);
+      const alreadySpaced = words.every((w) => Array.from(w).length <= 1);
+      if (alreadySpaced) return normalized;
+      return words.map((w) => Array.from(w).join(" ")).join("   ");
+    }
+
+    const paramTheme = (params.get("theme") || "sakura").toLowerCase();
+    const paramLanterns = ["1", "true", "yes", "on"].includes((params.get("lanterns") || "").toLowerCase());
+    const paramNoHud =
+      ["1", "true", "yes", "on"].includes((params.get("nohud") || "").toLowerCase()) ||
+      ["0", "false", "no", "off"].includes((params.get("hud") || "").toLowerCase());
+
+    const DEFAULT_MESSAGE = "S A K U R A   M O O N";
+    const BLOSSOM_RAMP = ".,:;~=+*cvoanruxe#MW@";
+    const BARK_RAMP = ".,:;~=+*#%W@";
+    const MOON_RAMP = ".,:;~=+*oO0#%@";
+    const TAU = Math.PI * 2.0;
+    const WATER_Y = -0.46;
+
+    // -----------------------------------------------------------------------
+    // Deterministic PRNG (Mulberry32)
+    // -----------------------------------------------------------------------
+    function makeRng(seed) {
+      let a = seed >>> 0;
+      const next = () => {
+        a |= 0;
+        a = (a + 0x6D2B79F5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      return {
+        random: next,
+        uniform: (lo, hi) => lo + (hi - lo) * next(),
+        choice: (arr) => arr[Math.floor(next() * arr.length)],
+        randrange: (n) => Math.floor(next() * n),
+      };
+    }
+
+    function clamp(v, lo = 0.0, hi = 1.0) {
+      return v < lo ? lo : (v > hi ? hi : v);
+    }
+
+    function smoothstep(t) {
+      t = clamp(t);
+      return t * t * (3.0 - 2.0 * t);
+    }
+
+    function lerp(a, b, t) {
+      return a + (b - a) * t;
+    }
+
+    function lerpRgb(c1, c2, t) {
+      t = clamp(t);
+      return [
+        (c1[0] + (c2[0] - c1[0]) * t) | 0,
+        (c1[1] + (c2[1] - c1[1]) * t) | 0,
+        (c1[2] + (c2[2] - c1[2]) * t) | 0,
+      ];
+    }
+
+    function scaleRgb(c, f) {
+      f = f < 0 ? 0 : f;
+      const r = (c[0] * f) | 0;
+      const g = (c[1] * f) | 0;
+      const b = (c[2] * f) | 0;
+      return [r > 255 ? 255 : r, g > 255 ? 255 : g, b > 255 ? 255 : b];
+    }
+
+    // -----------------------------------------------------------------------
+    // Organic Breeze & Wind Gusts (Periodic + Spacebar / Tap Hanafubuki)
+    // -----------------------------------------------------------------------
+    const GUST_START = 5.2;
+    const GUST_PERIOD = 9.4;
+    const GUST_DURATION = 3.4;
+    const MANUAL_GUST_DURATION = 3.2;
+
+    function gustState(t) {
+      if (t < GUST_START) return [-1, 0.0, 0.0, 1.0];
+      const elapsed = t - GUST_START;
+      const cycleIdx = Math.floor(elapsed / GUST_PERIOD);
+      const localT = elapsed - cycleIdx * GUST_PERIOD;
+      const gustDir = (cycleIdx % 3 !== 2) ? 1.0 : -0.78;
+      if (localT >= GUST_DURATION) return [cycleIdx, localT, 0.0, gustDir];
+      const rise = smoothstep(localT / 0.85);
+      const decay = 1.0 - smoothstep((localT - 0.85) / (GUST_DURATION - 0.85));
+      const flutter = 0.85 + 0.15 * Math.sin(localT * 6.8);
+      return [cycleIdx, localT, rise * decay * flutter, gustDir];
+    }
+
+    function windAt(t, manualGusts) {
+      const ambient = 0.020 * Math.sin(t * 0.92) + 0.008 * Math.sin(t * 1.63 + 1.1);
+      let [, , gStrength, gDir] = gustState(t);
+      let gustPush = gDir * gStrength * (0.075 + 0.015 * Math.sin(t * 5.0));
+
+      if (manualGusts && manualGusts.length) {
+        for (let i = 0; i < manualGusts.length; i++) {
+          const [gsT, mDir] = manualGusts[i];
+          const lt = t - gsT;
+          if (lt >= 0.0 && lt < MANUAL_GUST_DURATION) {
+            const rise = smoothstep(lt / 0.38);
+            const decay = 1.0 - smoothstep((lt - 0.38) / (MANUAL_GUST_DURATION - 0.38));
+            const flutter = 0.86 + 0.14 * Math.sin(lt * 7.6);
+            const mStrength = rise * decay * flutter * 1.18;
+            gustPush += mDir * mStrength * (0.105 + 0.018 * Math.sin(t * 6.2));
+            if (mStrength > gStrength) {
+              gStrength = Math.min(1.30, mStrength);
+              gDir = mDir;
+            }
+          }
+        }
+      }
+      return [ambient + gustPush, gStrength, gDir];
+    }
+
+    // -----------------------------------------------------------------------
+    // 5 Full Atmospheric Themes (Sakura, Midnight, Autumn, Sunset, Winter)
+    // -----------------------------------------------------------------------
+    const THEME_ORDER = ["sakura", "midnight", "autumn", "sunset", "winter"];
+
+    const THEMES = {
+      sakura: {
+        blossoms: [
+          [[98, 28, 60], [242, 128, 174], [255, 228, 240]],
+          [[118, 42, 74], [255, 162, 202], [255, 242, 248]],
+          [[84, 22, 56], [222, 92, 148], [255, 206, 228]],
+          [[112, 38, 68], [248, 146, 186], [255, 236, 244]],
+          [[128, 56, 86], [255, 186, 214], [255, 248, 252]],
+        ],
+        stamen: [255, 216, 126],
+        bark: [[44, 28, 36], [92, 62, 70], [168, 134, 152]],
+        moss: [[22, 40, 38], [48, 86, 72], [104, 142, 128]],
+        moonCrater: [176, 188, 214],
+        moonMid: [230, 236, 248],
+        moonHi: [255, 254, 252],
+        moonHalo: [158, 174, 214],
+        waterBase: [30, 42, 72],
+        waterTint: [134, 154, 208],
+        firefly: [255, 224, 134],
+        hudAccent: [246, 162, 198],
+      },
+      midnight: {
+        blossoms: [
+          [[54, 34, 102], [156, 128, 238], [228, 220, 255]],
+          [[68, 48, 122], [186, 162, 252], [242, 238, 255]],
+          [[42, 32, 92], [126, 112, 224], [206, 212, 255]],
+          [[62, 42, 114], [172, 144, 246], [236, 228, 255]],
+          [[78, 64, 138], [202, 188, 255], [248, 248, 255]],
+        ],
+        stamen: [188, 238, 255],
+        bark: [[28, 32, 54], [62, 72, 106], [132, 154, 204]],
+        moss: [[18, 34, 52], [40, 70, 98], [92, 134, 172]],
+        moonCrater: [142, 178, 224],
+        moonMid: [208, 232, 255],
+        moonHi: [246, 252, 255],
+        moonHalo: [116, 166, 236],
+        waterBase: [20, 36, 78],
+        waterTint: [112, 162, 236],
+        firefly: [166, 234, 255],
+        hudAccent: [178, 156, 250],
+      },
+      autumn: {
+        blossoms: [
+          [[96, 18, 16], [218, 56, 36], [255, 174, 112]],
+          [[114, 38, 14], [244, 112, 38], [255, 214, 128]],
+          [[82, 14, 20], [188, 34, 38], [252, 146, 110]],
+          [[122, 62, 14], [248, 158, 44], [255, 234, 156]],
+          [[108, 26, 18], [236, 82, 42], [255, 196, 126]],
+        ],
+        stamen: [255, 236, 146],
+        bark: [[48, 28, 20], [96, 62, 42], [176, 128, 86]],
+        moss: [[44, 36, 20], [88, 72, 34], [154, 126, 64]],
+        moonCrater: [204, 162, 108],
+        moonMid: [248, 214, 156],
+        moonHi: [255, 244, 210],
+        moonHalo: [214, 156, 92],
+        waterBase: [46, 32, 26],
+        waterTint: [186, 132, 88],
+        firefly: [255, 214, 116],
+        hudAccent: [246, 134, 68],
+      },
+      sunset: {
+        blossoms: [
+          [[104, 22, 56], [242, 86, 118], [255, 206, 192]],
+          [[118, 42, 34], [255, 134, 96], [255, 228, 184]],
+          [[88, 18, 66], [216, 62, 128], [255, 186, 204]],
+          [[126, 58, 32], [255, 166, 96], [255, 238, 196]],
+          [[116, 36, 68], [248, 116, 148], [255, 222, 214]],
+        ],
+        stamen: [255, 232, 138],
+        bark: [[48, 24, 42], [96, 52, 74], [186, 118, 128]],
+        moss: [[38, 26, 46], [76, 52, 74], [144, 104, 112]],
+        moonCrater: [218, 142, 118],
+        moonMid: [255, 196, 146],
+        moonHi: [255, 242, 208],
+        moonHalo: [234, 136, 118],
+        waterBase: [48, 28, 56],
+        waterTint: [212, 128, 136],
+        firefly: [255, 222, 144],
+        hudAccent: [252, 146, 122],
+      },
+      winter: {
+        blossoms: [
+          [[78, 96, 124], [196, 220, 242], [250, 254, 255]],
+          [[94, 112, 138], [220, 236, 250], [255, 255, 255]],
+          [[66, 86, 118], [172, 204, 236], [240, 248, 255]],
+          [[86, 106, 134], [210, 230, 248], [254, 255, 255]],
+          [[102, 120, 144], [232, 244, 254], [255, 255, 255]],
+        ],
+        stamen: [178, 224, 255],
+        bark: [[38, 46, 62], [82, 96, 118], [168, 188, 214]],
+        moss: [[48, 62, 82], [108, 132, 158], [198, 218, 236]],
+        moonCrater: [168, 196, 224],
+        moonMid: [224, 240, 254],
+        moonHi: [255, 255, 255],
+        moonHalo: [156, 198, 238],
+        waterBase: [22, 38, 62],
+        waterTint: [146, 188, 228],
+        firefly: [204, 238, 255],
+        hudAccent: [196, 228, 252],
+      },
+    };
+
+    function lerpTheme(a, b, t) {
+      if (t >= 0.999) return b;
+      if (t <= 0.001) return a;
+      const blossoms = a.blossoms.map((p, i) => {
+        const q = b.blossoms[i];
+        return [lerpRgb(p[0], q[0], t), lerpRgb(p[1], q[1], t), lerpRgb(p[2], q[2], t)];
+      });
+      return {
+        blossoms,
+        stamen: lerpRgb(a.stamen, b.stamen, t),
+        bark: [lerpRgb(a.bark[0], b.bark[0], t), lerpRgb(a.bark[1], b.bark[1], t), lerpRgb(a.bark[2], b.bark[2], t)],
+        moss: [lerpRgb(a.moss[0], b.moss[0], t), lerpRgb(a.moss[1], b.moss[1], t), lerpRgb(a.moss[2], b.moss[2], t)],
+        moonCrater: lerpRgb(a.moonCrater, b.moonCrater, t),
+        moonMid: lerpRgb(a.moonMid, b.moonMid, t),
+        moonHi: lerpRgb(a.moonHi, b.moonHi, t),
+        moonHalo: lerpRgb(a.moonHalo, b.moonHalo, t),
+        waterBase: lerpRgb(a.waterBase, b.waterBase, t),
+        waterTint: lerpRgb(a.waterTint, b.waterTint, t),
+        firefly: lerpRgb(a.firefly, b.firefly, t),
+        hudAccent: lerpRgb(a.hudAccent, b.hudAccent, t),
+      };
+    }
+
+    const _LX = 0.54, _LY = 0.62, _LZ = 0.57;
+    const _LLEN = Math.hypot(_LX, _LY, _LZ);
+    const LIGHT = [_LX / _LLEN, _LY / _LLEN, _LZ / _LLEN];
+
+    // -----------------------------------------------------------------------
+    // 3D Cubic Bezier & Sculpted Arching Sakura Trunk / Boughs / Twigs
+    // -----------------------------------------------------------------------
+    function cubicBezier(p0, p1, p2, p3, s) {
+      const inv = 1.0 - s;
+      const b0 = inv * inv * inv;
+      const b1 = 3.0 * inv * inv * s;
+      const b2 = 3.0 * inv * s * s;
+      const b3 = s * s * s;
+      return [
+        b0 * p0[0] + b1 * p1[0] + b2 * p2[0] + b3 * p3[0],
+        b0 * p0[1] + b1 * p1[1] + b2 * p2[1] + b3 * p3[1],
+        b0 * p0[2] + b1 * p1[2] + b2 * p2[2] + b3 * p3[2],
+      ];
+    }
+
+    function cubicBezierTangent(p0, p1, p2, p3, s) {
+      const inv = 1.0 - s;
+      const tx = 3.0 * inv * inv * (p1[0] - p0[0]) + 6.0 * inv * s * (p2[0] - p1[0]) + 3.0 * s * s * (p3[0] - p2[0]);
+      const ty = 3.0 * inv * inv * (p1[1] - p0[1]) + 6.0 * inv * s * (p2[1] - p1[1]) + 3.0 * s * s * (p3[1] - p2[1]);
+      const tz = 3.0 * inv * inv * (p1[2] - p0[2]) + 6.0 * inv * s * (p2[2] - p1[2]) + 3.0 * s * s * (p3[2] - p2[2]);
+      const len = Math.hypot(tx, ty, tz) + 1e-6;
+      return [tx / len, ty / len, tz / len];
+    }
+
+    function buildTreeBark() {
+      const branches = [
+        [[-0.96, -0.48, 0.02], [-1.08, -0.02, 0.08], [-0.68, 0.34, -0.04], [-0.08, 0.50, 0.02], 0.105, 0.044, 42, 10, 0.00, 1.15, 0.00, 0.30, 0.0],
+        [[-0.96, -0.42, 0.02], [-1.12, -0.46, 0.06], [-1.26, -0.49, 0.09], [-1.38, -0.51, 0.08], 0.052, 0.016, 12, 6, 0.00, 0.50, 0.00, 0.00, 0.0],
+        [[-0.92, -0.42, 0.04], [-0.80, -0.47, 0.14], [-0.68, -0.49, 0.16], [-0.56, -0.50, 0.14], 0.046, 0.014, 11, 6, 0.00, 0.50, 0.00, 0.00, 0.0],
+        [[-0.98, -0.42, -0.02], [-0.94, -0.47, -0.14], [-0.86, -0.49, -0.20], [-0.76, -0.50, -0.22], 0.040, 0.014, 10, 5, 0.00, 0.50, 0.00, 0.00, 0.0],
+        [[-0.10, 0.49, 0.02], [0.32, 0.58, 0.08], [0.76, 0.44, 0.14], [1.18, 0.24, 0.10], 0.044, 0.014, 34, 7, 0.85, 0.95, 0.28, 0.95, 0.6],
+        [[-0.36, 0.41, -0.03], [-0.16, 0.74, -0.08], [0.18, 0.98, -0.10], [0.50, 0.94, -0.06], 0.038, 0.013, 30, 7, 0.78, 0.95, 0.24, 0.92, 1.4],
+        [[-0.78, 0.22, 0.04], [-1.02, 0.46, 0.08], [-1.26, 0.68, 0.06], [-1.42, 0.62, 0.02], 0.036, 0.013, 26, 6, 0.68, 0.88, 0.18, 0.82, 2.3],
+        [[-0.50, 0.34, 0.04], [-0.16, 0.36, 0.28], [0.18, 0.22, 0.44], [0.50, 0.06, 0.42], 0.032, 0.012, 26, 6, 0.82, 0.90, 0.22, 0.90, 3.1],
+        [[-0.54, 0.36, -0.04], [-0.22, 0.64, -0.26], [0.12, 0.78, -0.40], [0.42, 0.72, -0.38], 0.030, 0.012, 24, 6, 0.84, 0.90, 0.22, 0.84, 4.0],
+        [[-0.88, 0.06, 0.05], [-1.12, 0.14, 0.14], [-1.32, 0.12, 0.18], [-1.44, 0.02, 0.16], 0.025, 0.010, 18, 5, 0.65, 0.80, 0.14, 0.72, 4.8],
+        [[-0.12, 0.68, -0.06], [-0.34, 0.90, -0.02], [-0.56, 1.04, 0.04], [-0.78, 1.02, 0.06], 0.022, 0.009, 18, 4, 1.25, 0.75, 0.50, 1.05, 1.9],
+        [[0.14, 0.88, -0.09], [0.06, 1.08, 0.02], [-0.08, 1.18, 0.08], [-0.24, 1.16, 0.10], 0.019, 0.008, 16, 4, 1.35, 0.75, 0.65, 1.12, 2.7],
+        [[0.44, 0.50, 0.10], [0.56, 0.60, 0.04], [0.68, 0.63, -0.02], [0.78, 0.58, -0.04], 0.020, 0.008, 16, 4, 1.38, 0.75, 0.62, 1.10, 0.9],
+        [[0.78, 0.42, 0.13], [0.92, 0.24, 0.18], [1.02, 0.08, 0.16], [1.08, -0.06, 0.12], 0.018, 0.008, 15, 4, 1.48, 0.75, 0.78, 1.22, 5.2],
+        [[-1.04, 0.48, 0.07], [-1.06, 0.72, 0.12], [-0.98, 0.90, 0.10], [-0.88, 0.96, 0.08], 0.019, 0.008, 15, 4, 1.20, 0.75, 0.48, 0.98, 3.6],
+        [[-0.06, 0.34, 0.30], [0.12, 0.48, 0.36], [0.28, 0.56, 0.34], [0.44, 0.54, 0.30], 0.018, 0.008, 15, 4, 1.35, 0.75, 0.58, 1.05, 4.4],
+      ];
+
+      const pts = [];
+      for (const [p0, p1, p2, p3, r0, r1, steps, ringN, gStart, gDur, sw0, sw1, phase] of branches) {
+        for (let i = 0; i < steps; i++) {
+          const s = i / Math.max(1, steps - 1);
+          const [bx, by, bz] = cubicBezier(p0, p1, p2, p3, s);
+          const [tx, ty, tz] = cubicBezierTangent(p0, p1, p2, p3, s);
+
+          const [rx, ry, rz] = Math.abs(tz) < 0.85 ? [0.0, 0.0, 1.0] : [1.0, 0.0, 0.0];
+          let nx = ty * rz - tz * ry;
+          let ny = tz * rx - tx * rz;
+          let nz = tx * ry - ty * rx;
+          const nlen = Math.hypot(nx, ny, nz) + 1e-6;
+          nx /= nlen; ny /= nlen; nz /= nlen;
+
+          const bix = ty * nz - tz * ny;
+          const biy = tz * nx - tx * nz;
+          const biz = tx * ny - ty * nx;
+
+          const knot = 1.0 + 0.09 * Math.sin(s * 16.0 + phase);
+          const rad = lerp(r0, r1, Math.pow(s, 0.82)) * knot;
+          const thresh = gStart + s * gDur;
+          const swayW = lerp(sw0, sw1, s);
+
+          for (let k = 0; k < ringN; k++) {
+            const ang = (k / ringN) * TAU + s * 1.4;
+            const ca = Math.cos(ang), sa = Math.sin(ang);
+            const snx = nx * ca + bix * sa;
+            const sny = ny * ca + biy * sa;
+            const snz = nz * ca + biz * sa;
+            const grain = 0.08 * Math.sin(s * 34.0 + ang * 3.0 + phase);
+            pts.push([bx + snx * rad, by + sny * rad, bz + snz * rad, snx, sny, snz, grain, thresh, swayW, phase]);
+          }
+        }
+      }
+      return pts;
+    }
+
+    function buildShoreline(rng) {
+      const pts = [];
+      const cols = 46;
+      const rockChars = [",", ".", ":", "~", "_", "="];
+      const topChars = ["~", "-", ".", ","];
+      const grassChars = ["/", "\\", "'", "|", ","];
+      for (let ic = 0; ic < cols; ic++) {
+        const u = ic / (cols - 1);
+        const wx = lerp(-1.68, -0.32, u);
+        const mound = 0.11 * Math.exp(-Math.pow((wx + 0.98) / 0.44, 2)) * (1.0 - smoothstep((u - 0.72) / 0.28));
+        const topY = WATER_Y + mound;
+        for (let ir = 0; ir < 5; ir++) {
+          const v = ir / 4.0;
+          const wy = lerp(WATER_Y - 0.03, topY, v);
+          const wz = 0.16 - 0.22 * Math.abs(v - 0.5) + rng.uniform(-0.04, 0.04);
+          const shade = clamp(0.18 + 0.62 * v + 0.18 * u + rng.uniform(-0.08, 0.08), 0.10, 0.95);
+          const ch = v < 0.7 ? rng.choice(rockChars) : rng.choice(topChars);
+          pts.push([wx, wy, wz, ch, shade, false, 0.10 + u * 0.35]);
+        }
+        if (rng.random() < 0.34 && u < 0.88) {
+          pts.push([
+            wx + rng.uniform(-0.02, 0.02),
+            topY + 0.03,
+            rng.uniform(-0.12, 0.18),
+            rng.choice(grassChars),
+            clamp(0.55 + 0.35 * u, 0.3, 0.95),
+            true,
+            0.35 + u * 0.35,
+          ]);
+        }
+      }
+      return pts;
+    }
+
+    // -----------------------------------------------------------------------
+    // 3D Lush Sakura Blossom Clusters & 12-Stage 5-Petal Hero Blossoms
+    // -----------------------------------------------------------------------
+    function buildBlossomClusters(rng) {
+      const clusterDefs = [
+        [-0.26, 1.15,  0.08, 0.34, 0.18, 0.20, 1, 1.65, 1.05, 2.7, 92],
+        [ 0.16, 1.04, -0.08, 0.36, 0.19, 0.22, 0, 1.75, 0.98, 1.4, 98],
+        [ 0.46, 0.95, -0.05, 0.28, 0.16, 0.17, 4, 1.95, 0.95, 1.2, 78],
+        [-0.68, 1.02,  0.06, 0.35, 0.18, 0.20, 3, 1.55, 0.98, 1.9, 92],
+
+        [-1.04, 0.88,  0.08, 0.34, 0.19, 0.20, 1, 1.45, 0.90, 3.6, 88],
+        [-1.38, 0.66,  0.03, 0.32, 0.18, 0.18, 0, 1.60, 0.84, 2.3, 86],
+        [-1.14, 0.52,  0.10, 0.28, 0.15, 0.18, 2, 1.50, 0.72, 2.5, 74],
+        [-1.42, 0.06,  0.16, 0.26, 0.14, 0.16, 3, 1.85, 0.74, 4.8, 66],
+
+        [-0.56, 0.68,  0.12, 0.32, 0.17, 0.20, 4, 1.38, 0.68, 0.8, 84],
+        [-0.12, 0.70,  0.06, 0.34, 0.18, 0.20, 2, 1.48, 0.62, 0.5, 88],
+        [ 0.36, 0.60,  0.28, 0.32, 0.17, 0.20, 1, 1.82, 0.96, 4.4, 86],
+
+        [ 0.54, 0.62,  0.04, 0.30, 0.16, 0.18, 0, 1.90, 0.88, 0.9, 82],
+        [ 0.74, 0.57, -0.04, 0.22, 0.12, 0.14, 4, 2.15, 1.08, 0.9, 58],
+        [ 0.86, 0.44,  0.14, 0.32, 0.16, 0.18, 1, 2.05, 0.96, 0.6, 86],
+        [ 1.22, 0.26,  0.10, 0.30, 0.16, 0.18, 3, 2.25, 1.12, 0.7, 82],
+        [ 1.08, -0.04, 0.12, 0.24, 0.14, 0.15, 4, 2.40, 1.20, 5.2, 62],
+
+        [ 0.12, 0.30,  0.40, 0.30, 0.16, 0.18, 1, 1.88, 0.84, 3.1, 82],
+        [ 0.52, 0.10,  0.42, 0.28, 0.15, 0.17, 0, 2.12, 0.94, 3.2, 76],
+        [-0.34, 0.42,  0.28, 0.26, 0.15, 0.16, 3, 1.68, 0.64, 3.0, 68],
+
+        [-0.18, 0.76, -0.32, 0.34, 0.18, 0.18, 2, 1.70, 0.78, 4.0, 78],
+        [ 0.28, 0.78, -0.38, 0.34, 0.18, 0.18, 0, 1.98, 0.86, 4.1, 78],
+        [-0.74, 0.64, -0.26, 0.30, 0.16, 0.18, 2, 1.58, 0.70, 3.9, 70],
+      ];
+
+      const pts = [];
+      const emitters = [];
+      const goldenAngle = Math.PI * (3.0 - Math.sqrt(5.0));
+
+      for (const [cx, cy, cz, rx, ry, rz, palIdx, bStart, swW, phase, count] of clusterDefs) {
+        emitters.push([cx, cy - ry * 0.4, cz, bStart + 0.8]);
+        const subLobes = [
+          [0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+          [-rx * 0.42, -ry * 0.12, rz * 0.18, 0.66, 0.72, 0.72],
+          [ rx * 0.44,  ry * 0.10, -rz * 0.16, 0.68, 0.74, 0.70],
+        ];
+        const cut = (count * 0.54) | 0;
+        for (let i = 0; i < count; i++) {
+          const lobe = subLobes[i < cut ? 0 : (i % 2 === 0 ? 1 : 2)];
+          const u = (i + 0.5) / count;
+          const phi = Math.acos(1.0 - 2.0 * u);
+          const theta = goldenAngle * i + phase;
+          const shell = rng.uniform(0.68, 1.04);
+
+          const nx = Math.sin(phi) * Math.cos(theta);
+          const ny = Math.cos(phi);
+          const nz = Math.sin(phi) * Math.sin(theta);
+
+          const px = cx + lobe[0] + nx * rx * lobe[3] * shell;
+          const py = cy + lobe[1] + ny * ry * lobe[4] * shell;
+          const pz = cz + lobe[2] + nz * rz * lobe[5] * shell;
+
+          const ao = clamp(0.46 + 0.54 * (0.5 + 0.5 * ny) * (0.75 + 0.25 * shell), 0.28, 1.0);
+          const pPal = rng.random() < 0.72 ? palIdx : ((palIdx + (rng.random() < 0.5 ? 1 : 4)) % 5);
+          pts.push([px, py, pz, nx, ny, nz, ao, pPal, bStart + rng.uniform(0.0, 1.15), swW, phase]);
+        }
+      }
+      return { pts, emitters };
+    }
+
+    const BLOOM_STAGES = 12;
+
+    function buildSakuraStageCache() {
+      const stages = [];
+      const vSteps = 6;
+      const uSteps = 5;
+
+      for (let st = 0; st < BLOOM_STAGES; st++) {
+        const openF = st / (BLOOM_STAGES - 1);
+        const pts = [];
+
+        pts.push([0.0, 0.0, 0.14, 0.0, 0.0, 1.0, 0.0, true]);
+        if (openF > 0.35) {
+          for (let k = 0; k < 5; k++) {
+            const ang = k * (TAU / 5.0) + 0.31;
+            const sr = 0.18 * (0.4 + 0.6 * openF);
+            pts.push([Math.cos(ang) * sr, Math.sin(ang) * sr, 0.12, 0.0, 0.0, 1.0, 0.15, true]);
+          }
+        }
+
+        for (let p = 0; p < 5; p++) {
+          const baseAng = p * (TAU / 5.0) + 0.18;
+          const cb = Math.cos(baseAng), sb = Math.sin(baseAng);
+          const tx = -sb, ty = cb;
+
+          for (let iv = 0; iv < vSteps; iv++) {
+            const v = (iv + 0.5) / vSteps;
+            const width = Math.pow(Math.sin(Math.PI * Math.pow(v, 0.72)), 0.72) * (0.34 + 0.14 * openF);
+            const cupTilt = lerp(0.85, 0.18, openF);
+
+            for (let iu = 0; iu < uSteps; iu++) {
+              const u = -1.0 + 2.0 * (iu / (uSteps - 1));
+              if (v > 0.78 && Math.abs(u) < 0.22) continue;
+              const notchPull = 0.14 * (v * v * v) * Math.exp(-Math.pow(u / 0.36, 2));
+              const rad = (0.16 + 0.84 * v - notchPull) * (0.42 + 0.58 * openF);
+
+              const lx = cb * rad + tx * (u * width);
+              const ly = sb * rad + ty * (u * width);
+              const lz = Math.pow(v, 1.35) * cupTilt * 0.55 - 0.06 * (u * u);
+
+              const nx = cb * (0.28 + 0.35 * cupTilt) + tx * (u * 0.25);
+              const ny = sb * (0.28 + 0.35 * cupTilt) + ty * (u * 0.25);
+              const nz = 0.86 - 0.25 * cupTilt;
+              const nlen = Math.hypot(nx, ny, nz) + 1e-6;
+              pts.push([lx, ly, lz, nx / nlen, ny / nlen, nz / nlen, v, false]);
+            }
+          }
+        }
+        stages.push(pts);
+      }
+      return stages;
+    }
+
+    function buildHeroBlossoms() {
+      const raw = [
+        [ 0.54,  0.94,  0.04,  0.14, -0.22,  0.12, 0.165, 1,  4, 0.96, 1.2],
+        [ 0.80,  0.57,  0.05,  0.10, -0.26, -0.18, 0.155, 4,  8, 1.08, 0.9],
+        [ 1.20,  0.24,  0.16,  0.18, -0.18,  0.24, 0.170, 1, 11, 1.12, 0.7],
+        [ 1.07, -0.06,  0.16,  0.22, -0.12, -0.20, 0.155, 3, 14, 1.20, 5.2],
+        [ 0.84,  0.42,  0.22,  0.12, -0.10,  0.34, 0.165, 0,  7, 0.96, 0.6],
+
+        [ 0.50,  0.07,  0.48,  0.16, -0.14,  0.15, 0.180, 1,  5, 0.94, 3.2],
+        [ 0.16,  0.26,  0.46,  0.12,  0.08, -0.22, 0.185, 4,  2, 0.84, 3.1],
+        [ 0.42,  0.54,  0.36,  0.14, -0.08,  0.28, 0.175, 0,  6, 0.98, 4.4],
+        [-0.26,  0.38,  0.34,  0.15,  0.18, -0.14, 0.170, 3,  1, 0.66, 3.0],
+
+        [-0.22,  1.16,  0.15,  0.10,  0.12,  0.08, 0.170, 1,  3, 1.06, 2.7],
+        [ 0.18,  1.02,  0.08,  0.12, -0.14, -0.16, 0.165, 4,  9, 0.98, 1.4],
+        [-0.68,  1.01,  0.14,  0.12,  0.22,  0.26, 0.165, 0,  0, 0.98, 1.9],
+        [-0.52,  0.66,  0.22,  0.18,  0.16, -0.28, 0.165, 2, 10, 0.68, 0.8],
+        [-0.08,  0.68,  0.18,  0.14,  0.04,  0.20, 0.170, 1, 12, 0.64, 0.5],
+
+        [-1.02,  0.90,  0.16,  0.14,  0.24, -0.12, 0.160, 4, 13, 0.92, 3.6],
+        [-1.40,  0.63,  0.10,  0.16,  0.28,  0.18, 0.165, 1, 15, 0.84, 2.3],
+        [-1.14,  0.48,  0.18,  0.18,  0.20, -0.24, 0.155, 3, 16, 0.72, 2.5],
+        [-1.42,  0.03,  0.22,  0.20,  0.22,  0.14, 0.155, 0, 17, 0.74, 4.8],
+      ];
+      return raw.map(([x, y, z, rx, ry, rz, size, palette, order, swayW, phase]) => ({
+        x, y, z, rx, ry, rz, size, palette, swayW, phase,
+        openStart: 1.65 + order * 0.20,
+        openDur: 1.35,
+      }));
+    }
+
+    // -----------------------------------------------------------------------
+    // Full Moon with Lunar Maria & Atmospheric Halo
+    // -----------------------------------------------------------------------
+    function drawFullMoon(t, w, waterRow, cx, cy, scale, scaleY, camYaw, theme, chars, colors, zbuf) {
+      const fade = smoothstep(t / 1.5);
+      if (fade <= 0.02) return;
+
+      const mx = cx + (1.10 - camYaw * 0.36) * scale;
+      const my = cy - 0.88 * scaleY;
+
+      const rY = Math.max(2.8, 0.35 * scaleY);
+      const aspect = scale / Math.max(1e-4, scaleY);
+      const rX = rY * aspect;
+      const haloMult = 2.15;
+      const haloMult2 = haloMult * haloMult;
+
+      const rowMin = Math.max(0, Math.floor(my - rY * haloMult) - 1);
+      const rowMax = Math.min(waterRow - 1, Math.ceil(my + rY * haloMult) + 1);
+      const colMin = Math.max(0, Math.floor(mx - rX * haloMult) - 1);
+      const colMax = Math.min(w - 1, Math.ceil(mx + rX * haloMult) + 1);
+
+      const rampMax = MOON_RAMP.length - 1;
+      const pulse = 0.96 + 0.04 * Math.sin(t * 0.95);
+
+      for (let r = rowMin; r <= rowMax; r++) {
+        const dy = (r - my) / rY;
+        const dy2 = dy * dy;
+        const rowStart = r * w;
+        for (let c = colMin; c <= colMax; c++) {
+          const dx = (c - mx) / rX;
+          const d2 = dx * dx + dy2;
+          if (d2 > haloMult2) continue;
+
+          const idx = rowStart + c;
+          if (d2 <= 1.0) {
+            if (zbuf[idx] > -5.0) continue;
+            const limb = Math.sqrt(Math.max(0.0, 1.0 - d2));
+            const m1 = Math.sin(dx * 3.8 + dy * 2.2 + 0.6) * Math.cos(dx * 2.4 - dy * 3.3);
+            const m2 = Math.sin((dx + 0.35) * 6.2 - (dy - 0.20) * 5.1);
+            const maria = clamp(0.50 + 0.32 * m1 + 0.18 * m2, 0.0, 1.0);
+            let basin = Math.exp(-(Math.pow((dx + 0.25) / 0.42, 2) + Math.pow((dy + 0.18) / 0.38, 2))) * 0.26;
+            basin += Math.exp(-(Math.pow((dx - 0.30) / 0.34, 2) + Math.pow((dy - 0.10) / 0.30, 2))) * 0.20;
+
+            const lum = clamp((0.58 + 0.42 * Math.pow(limb, 0.55)) * (0.86 + 0.18 * maria - basin) * pulse, 0.18, 0.99);
+            const col = lum < 0.62
+              ? lerpRgb(theme.moonCrater, theme.moonMid, (lum - 0.18) / 0.44)
+              : lerpRgb(theme.moonMid, theme.moonHi, (lum - 0.62) / 0.38);
+
+            chars[idx] = MOON_RAMP[(lum * rampMax) | 0];
+            colors[idx] = scaleRgb(col, fade);
+            zbuf[idx] = -5.0;
+          } else {
+            if (zbuf[idx] > -7.5) continue;
+            const dist = Math.sqrt(d2);
+            const hNorm = (haloMult - dist) / (haloMult - 1.0);
+            const glow = Math.pow(hNorm, 2.35) * fade * pulse;
+            if (glow < 0.09) continue;
+            if (dist > 1.48 && ((c * 3 + r * 5) % 4) !== 0) continue;
+            if (dist > 1.18 && ((c + r) & 1) === 1) continue;
+            chars[idx] = glow > 0.52 ? ":" : (glow > 0.26 ? "·" : ".");
+            colors[idx] = scaleRgb(theme.moonHalo, glow * 0.78);
+            zbuf[idx] = -7.5;
+          }
+        }
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Starfield, Sparkles & Shooting Stars
+    // -----------------------------------------------------------------------
+    class Starfield {
+      constructor(rng) {
+        this.stars = [];
+        for (let i = 0; i < 115; i++) {
+          this.stars.push([
+            rng.random(),
+            rng.uniform(0.0, 0.72),
+            rng.uniform(0.0, TAU),
+            rng.uniform(0.65, 2.1),
+            rng.choice([".", ".", ".", "·", "'", "+"]),
+            rng.choice([[215, 218, 240], [248, 212, 232], [195, 212, 240]]),
+          ]);
+        }
+        this.sparkles = [
+          [0.08, 0.14, 0.4, 0.92, 3],
+          [0.92, 0.12, 1.9, 0.85, 3],
+          [0.32, 0.09, 3.2, 1.02, 3],
+          [0.58, 0.11, 4.5, 0.90, 3],
+          [0.06, 0.44, 1.2, 0.88, 3],
+          [0.94, 0.46, 2.8, 0.96, 3],
+        ];
+        this.shootingPresets = [
+          [0.14, 0.07,  0.34, 0.16, [255, 242, 250]],
+          [0.64, 0.05, -0.34, 0.17, [224, 240, 255]],
+          [0.42, 0.06,  0.32, 0.18, [255, 232, 244]],
+          [0.84, 0.08, -0.32, 0.16, [238, 236, 255]],
+        ];
+        this.shootStart = 6.8;
+        this.shootPeriod = 11.8;
+        this.shootDur = 1.05;
+      }
+
+      drawShootingStar(t, w, waterRow, chars, colors, zbuf) {
+        if (t < this.shootStart) return;
+        const elapsed = t - this.shootStart;
+        const idx = Math.floor(elapsed / this.shootPeriod);
+        const localT = elapsed - idx * this.shootPeriod;
+        if (localT >= this.shootDur) return;
+
+        const p = localT / this.shootDur;
+        const env = smoothstep(p / 0.16) * (1.0 - smoothstep((p - 0.68) / 0.32));
+        if (env <= 0.03) return;
+
+        const [sx, sy, dx, dy, tint] = this.shootingPresets[idx % this.shootingPresets.length];
+        const prog = 1.0 - (1.0 - p) * (1.0 - p) * 0.35 - (1.0 - p) * 0.65;
+        const hx = (sx + dx * prog) * w;
+        const hy = (sy + dy * prog) * waterRow;
+
+        const vx = dx * w;
+        const vy = dy * waterRow;
+        const vlen = Math.hypot(vx, vy) + 1e-6;
+        const ux = vx / vlen;
+        const uy = vy / vlen;
+
+        const tailLen = 13;
+        const diagCh = dx > 0 ? "\\" : "/";
+        for (let step = 0; step < tailLen; step++) {
+          const frac = 1.0 - step / tailLen;
+          const brightness = Math.pow(frac, 1.55) * env;
+          if (brightness < 0.08) continue;
+          const cx = Math.round(hx - ux * step * 1.15);
+          const cy = Math.round(hy - uy * step * 0.60);
+          if (cx >= 0 && cx < w && cy >= 0 && cy < waterRow) {
+            const cell = cy * w + cx;
+            if (zbuf[cell] > -9.0) continue;
+            let ch, col;
+            if (step === 0) {
+              ch = "*";
+              col = scaleRgb([255, 252, 255], Math.min(1.0, brightness * 1.15));
+            } else if (step <= 2) {
+              ch = step === 1 ? "+" : diagCh;
+              col = scaleRgb(tint, brightness * 0.95);
+            } else if (step <= 6) {
+              ch = Math.abs(uy) > 0.25 ? diagCh : "-";
+              col = scaleRgb(tint, brightness * 0.78);
+            } else {
+              ch = step <= 9 ? ":" : ".";
+              col = scaleRgb(tint, brightness * 0.58);
+            }
+            chars[cell] = ch;
+            colors[cell] = col;
+            zbuf[cell] = -9.1;
+          }
+        }
+      }
+
+      draw(t, w, waterRow, camYaw, chars, colors, zbuf) {
+        const fadeIn = smoothstep(t / 1.4);
+        const skyShift = -camYaw * 0.08;
+
+        for (const [nx, ny, phase, speed, ch, tint] of this.stars) {
+          let sx = (nx + skyShift) % 1.0;
+          if (sx < 0) sx += 1.0;
+          const col = (sx * w) | 0;
+          const row = (ny * waterRow) | 0;
+          if (col >= 0 && col < w && row >= 0 && row < waterRow) {
+            const idx = row * w + col;
+            if (zbuf[idx] > -9.0) continue;
+            const twinkle = (0.20 + 0.80 * (0.5 + 0.5 * Math.sin(t * speed + phase))) * fadeIn;
+            if (twinkle > 0.24) {
+              chars[idx] = ch;
+              colors[idx] = scaleRgb(tint, twinkle * 0.76);
+              zbuf[idx] = -9.5;
+            }
+          }
+        }
+
+        for (const [nx, ny, phase, speed, maxR] of this.sparkles) {
+          const pulse = 0.5 + 0.5 * Math.sin(t * speed + phase);
+          const intensity = (0.16 + 0.84 * (pulse * pulse)) * fadeIn;
+          if (intensity < 0.16) continue;
+          let sx = (nx + skyShift) % 1.0;
+          if (sx < 0) sx += 1.0;
+          const cx = (sx * w) | 0;
+          const cy = (ny * waterRow) | 0;
+          const rNow = Math.round(1 + (maxR - 1) * intensity);
+
+          if (cx >= 0 && cx < w && cy >= 0 && cy < waterRow) {
+            const idx = cy * w + cx;
+            if (zbuf[idx] <= -9.0) {
+              chars[idx] = intensity > 0.50 ? "*" : "+";
+              colors[idx] = scaleRgb([248, 240, 255], Math.min(1.0, intensity * 1.02));
+              zbuf[idx] = -9.2;
+            }
+          }
+
+          for (let step = 1; step <= rNow; step++) {
+            const falloff = (1.0 - step / (rNow + 0.9)) * intensity;
+            if (falloff < 0.14) continue;
+            const rayCol = scaleRgb([218, 214, 238], falloff * 0.78);
+            for (const dx of [-step * 2, step * 2]) {
+              const x = cx + dx;
+              if (x >= 0 && x < w && cy >= 0 && cy < waterRow) {
+                const idx = cy * w + x;
+                if (zbuf[idx] <= -9.0) {
+                  chars[idx] = step < rNow ? "-" : ".";
+                  colors[idx] = rayCol;
+                  zbuf[idx] = -9.3;
+                }
+              }
+            }
+            for (const dy of [-step, step]) {
+              const y = cy + dy;
+              if (cx >= 0 && cx < w && y >= 0 && y < waterRow) {
+                const idx = y * w + cx;
+                if (zbuf[idx] <= -9.0) {
+                  chars[idx] = step < rNow ? "|" : ".";
+                  colors[idx] = rayCol;
+                  zbuf[idx] = -9.3;
+                }
+              }
+            }
+          }
+        }
+
+        this.drawShootingStar(t, w, waterRow, chars, colors, zbuf);
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Fireflies, Floating Sky Lanterns & Falling Sakura Petals + Ripples
+    // -----------------------------------------------------------------------
+    class Fireflies {
+      constructor(rng) {
+        this.motes = [];
+        for (let i = 0; i < 16; i++) {
+          this.motes.push([
+            rng.uniform(0.0, TAU),
+            rng.uniform(0.16, 0.38) * (rng.random() < 0.5 ? -1.0 : 1.0),
+            rng.uniform(0.45, 1.50),
+            rng.uniform(WATER_Y + 0.08, 1.15),
+            rng.uniform(0.04, 0.11),
+            rng.uniform(0.0, TAU),
+            rng.uniform(1.5, 3.2),
+            rng.uniform(0.0, TAU),
+            rng.uniform(0.88, 1.08),
+          ]);
+        }
+      }
+
+      activeMotes(t, windSway, baseCol) {
+        const fadeIn = smoothstep((t - 2.2) / 2.2);
+        if (fadeIn <= 0.02) return [];
+        const out = [];
+        const yMin = WATER_Y + 0.06;
+        const yMax = 1.22;
+        const ySpan = yMax - yMin;
+
+        for (const [angle0, angSpeed, radius, y0, ySpeed, pPhase, pSpeed, wPhase, wShift] of this.motes) {
+          let yOff = (y0 - yMin + t * ySpeed) % ySpan;
+          if (yOff < 0) yOff += ySpan;
+          const y = yMin + yOff;
+          const yNorm = yOff / ySpan;
+          const edgeFade = smoothstep(yNorm / 0.14) * smoothstep((1.0 - yNorm) / 0.18);
+
+          const ang = angle0 + t * angSpeed;
+          const rad = radius + 0.14 * Math.sin(t * 0.85 + wPhase);
+          const wx = Math.cos(ang) * rad + windSway * (1.1 + 0.5 * yNorm);
+          const wz = Math.sin(ang) * (rad * 0.45) + 0.06;
+          const wy = y + 0.04 * Math.sin(t * 1.35 + wPhase);
+
+          const glow = (0.16 + 0.84 * Math.pow(0.5 + 0.5 * Math.sin(t * pSpeed + pPhase), 1.8)) * fadeIn * edgeFade;
+          if (glow < 0.14) continue;
+          const ch = glow > 0.78 ? "*" : (glow > 0.54 ? "+" : (glow > 0.34 ? "·" : "."));
+          out.push([wx, wy, wz, ch, scaleRgb(baseCol, Math.min(1.0, glow * wShift))]);
+        }
+        return out;
+      }
+    }
+
+    class FloatingLanterns {
+      constructor(rng) {
+        this.tStart = 2.6;
+        this.period = 11.5;
+        this.count = 6;
+        const lanes = [-1.42, 0.72, 1.32, -1.16, 0.34, 1.48];
+        this.seeds = [];
+        for (let i = 0; i < this.count; i++) {
+          this.seeds.push([
+            lanes[i % lanes.length] + rng.uniform(-0.12, 0.12),
+            rng.uniform(WATER_Y + 0.08, -0.02),
+            rng.uniform(-0.55, 0.34),
+            rng.uniform(0.0, TAU),
+            rng.uniform(0.8, 1.35),
+            rng.uniform(0.10, 0.15),
+          ]);
+        }
+      }
+
+      activeLanterns(t, windSway) {
+        const out = [];
+        for (let k = 0; k < this.seeds.length; k++) {
+          const [bx, by, bz, ph, freq, rise] = this.seeds[k];
+          const since = t - this.tStart - k * (this.period / this.count);
+          if (since < 0.0) continue;
+          const age = since % this.period;
+          const fade = smoothstep(age / 0.95) * smoothstep((this.period - age) / 1.45);
+          if (fade <= 0.05) continue;
+          const wx = bx + 0.12 * Math.sin(age * freq + ph) + windSway * (0.75 + 0.22 * age);
+          const wy = by + rise * age;
+          const wz = bz + 0.07 * Math.cos(age * 0.9 + ph);
+          const flicker = 0.86 + 0.14 * Math.sin(t * 5.2 + ph * 2.0);
+          out.push([wx, wy, wz, fade, flicker]);
+        }
+        return out;
+      }
+    }
+
+    const SAKURA_POSES = [["(", ")"], ["/", "'"], ["~", ","], ["\\", "."], [")", "("], [",", "'"]];
+    const AUTUMN_POSES = [["*", " "], ["\\", "/"], ["~", ","], ["/", "\\"], ["v", "'"], ["*", "."]];
+    const WINTER_POSES = [["*", " "], ["+", " "], ["·", " "], [".", " "], ["*", " "], ["·", " "]];
+    const FALL_TURN = [0, 1, 2, 3, 4, 3, 2, 1];
+
+    class FallingPetals {
+      constructor(emitters, rng) {
+        this.emitters = emitters;
+        this.tStart = 2.6;
+        this.period = 6.8;
+        this.count = 14;
+        this.seeds = [];
+        for (let i = 0; i < this.count; i++) {
+          this.seeds.push([
+            rng.randrange(emitters.length),
+            rng.uniform(0.0, TAU),
+            rng.uniform(0.0, 1.0),
+            rng.uniform(0.0, TAU),
+            rng.uniform(0.65, 1.35),
+            rng.uniform(-0.14, 0.24),
+            rng.uniform(0.0, TAU),
+            rng.randrange(5),
+          ]);
+        }
+        this.gustSeeds = [];
+        for (let i = 0; i < 18; i++) {
+          this.gustSeeds.push([
+            rng.randrange(emitters.length),
+            rng.uniform(0.0, TAU),
+            rng.uniform(0.0, 0.75),
+            rng.uniform(0.0, TAU),
+            rng.uniform(0.85, 1.55),
+            rng.uniform(-0.18, 0.28),
+            rng.uniform(0.0, TAU),
+            rng.randrange(5),
+          ]);
+        }
+      }
+
+      activePetalsAndRipples(t, windSway, blossomPalettes, themeName, manualGusts) {
+        const petals = [];
+        const ripples = [];
+        const poses = themeName === "winter" ? WINTER_POSES : (themeName === "autumn" ? AUTUMN_POSES : SAKURA_POSES);
+
+        const processParticle = (sx, sy, sz, age, life, dx, dy, dz, spinRate, e, palIdx, fadeInDur) => {
+          const wx = sx + dx;
+          const wy = sy + dy;
+          const wz = sz + dz;
+          const pal = blossomPalettes[palIdx % blossomPalettes.length];
+          const colPick = lerpRgb(pal[1], pal[2], themeName === "winter" ? 0.38 : 0.25);
+
+          if (wy <= WATER_Y) {
+            const splashAge = (WATER_Y - wy) / 0.26;
+            if (splashAge >= 0.0 && splashAge < 1.55 && wx > -0.45) {
+              ripples.push([wx, wz, splashAge, colPick]);
+            }
+            return;
+          }
+
+          const fade = smoothstep(age / fadeInDur) * smoothstep((life - age) / 0.85);
+          if (fade <= 0.05) return;
+          const poseIdx = FALL_TURN[((age * spinRate + e * 6.0) | 0) % FALL_TURN.length];
+          const [c1, c2] = poses[poseIdx];
+          petals.push([wx, wy, wz, c1, c2, scaleRgb(colPick, 0.58 + 0.48 * fade)]);
+        };
+
+        for (let k = 0; k < this.seeds.length; k++) {
+          const [emIdx, ang, c, d, e, f, g, palIdx] = this.seeds[k];
+          const since = t - this.tStart - k * (this.period / this.count);
+          if (since < 0.0) continue;
+          const age = since % this.period;
+          const [ex, ey, ez, readyT] = this.emitters[emIdx];
+          if (t < readyT) continue;
+
+          const sx = ex + Math.cos(ang) * 0.22;
+          const sy = ey + 0.08 * Math.sin(ang);
+          const sz = ez + Math.sin(ang) * 0.14;
+          const dx = 0.24 * (c - 0.35) * age + 0.12 * Math.sin(age * 1.6 + d) + windSway * (1.1 + 0.38 * age);
+          const dy = -0.21 * age - 0.015 * (age * age);
+          const dz = 0.08 * age * f + 0.04 * Math.cos(age * 1.2 + g);
+          processParticle(sx, sy, sz, age, this.period, dx, dy, dz, 2.5 + 2.0 * e, e, palIdx, 0.42);
+        }
+
+        const [cycleIdx, localT, , gDir] = gustState(t);
+        if (cycleIdx >= 0) {
+          const flurryLife = 4.9;
+          for (let k = 0; k < 11; k++) {
+            const [emIdx, ang, delay, d, e, f, g, palIdx] = this.gustSeeds[k];
+            const age = localT - (0.28 + delay);
+            if (age <= 0.0 || age >= flurryLife) continue;
+            const [ex, ey, ez, readyT] = this.emitters[(emIdx + cycleIdx * 3 + k) % this.emitters.length];
+            if (t < readyT) continue;
+
+            const sx = ex + Math.cos(ang) * 0.20;
+            const sy = ey + 0.06;
+            const sz = ez + Math.sin(ang) * 0.14;
+            const dx = gDir * (0.42 * age + 0.065 * age * age) + 0.14 * Math.sin(age * 2.4 + d);
+            const dy = 0.09 * Math.sin(Math.min(age, 1.4) * 1.9) - 0.20 * age - 0.016 * (age * age);
+            const dz = 0.11 * age * f + 0.06 * Math.cos(age * 1.7 + g);
+            processParticle(sx, sy, sz, age, flurryLife, dx, dy, dz, 3.4 + 2.2 * e, e, palIdx, 0.28);
+          }
+        }
+
+        if (manualGusts && manualGusts.length) {
+          const flurryLife = 4.8;
+          for (let gIdx = 0; gIdx < manualGusts.length; gIdx++) {
+            const [gsT, mDir] = manualGusts[gIdx];
+            for (let k = 0; k < this.gustSeeds.length; k++) {
+              const [emIdx, ang, delay, d, e, f, g, palIdx] = this.gustSeeds[k];
+              const age = (t - gsT) - (0.05 + delay * 0.65);
+              if (age <= 0.0 || age >= flurryLife) continue;
+              const [ex, ey, ez, readyT] = this.emitters[(emIdx + gIdx * 5 + k * 2) % this.emitters.length];
+              if (t < readyT - 0.4) continue;
+
+              const sx = ex + Math.cos(ang + gIdx) * 0.24;
+              const sy = ey + 0.08;
+              const sz = ez + Math.sin(ang + gIdx) * 0.16;
+              const dx = mDir * (0.50 * age + 0.075 * age * age) + 0.16 * Math.sin(age * 2.7 + d);
+              const dy = 0.11 * Math.sin(Math.min(age, 1.2) * 2.2) - 0.19 * age - 0.018 * (age * age);
+              const dz = 0.12 * age * f + 0.06 * Math.cos(age * 1.9 + g);
+              processParticle(sx, sy, sz, age, flurryLife, dx, dy, dz, 3.8 + 2.3 * e, e, palIdx, 0.20);
+            }
+          }
+        }
+
+        return { petals, ripples };
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Shimmering Real-Time Lake Reflection Pass
+    // -----------------------------------------------------------------------
+    function drawLakeReflection(t, w, h, waterRow, bankEndCol, gustStrength, theme, ripples, chars, colors) {
+      if (waterRow >= h - 1) return;
+      const waterH = h - waterRow;
+      const hStart = Math.max(0, bankEndCol - 2);
+      const rowBase = waterRow * w;
+
+      for (let c = hStart; c < w; c++) {
+        const idx = rowBase + c;
+        if (chars[idx] === " ") {
+          const waveV = 0.5 + 0.5 * Math.sin(t * 1.9 + c * 0.35);
+          if (waveV > 0.38) {
+            chars[idx] = waveV > 0.72 ? "~" : "-";
+            colors[idx] = scaleRgb(theme.waterBase, 0.85 + 0.55 * waveV);
+          }
+        }
+      }
+
+      const chop = 1.0 + 0.55 * gustStrength;
+      const fadeIn = smoothstep(t / 1.4);
+
+      for (let r = waterRow + 1; r < h; r++) {
+        const dr = r - waterRow;
+        const depth = dr / Math.max(1, waterH);
+        const srcR = waterRow - ((dr * 1.18) | 0);
+        const rowStart = r * w;
+
+        const waveBase = (0.9 + 2.8 * depth) * chop * Math.sin(t * 2.15 - dr * 0.88);
+        const waveFine = (0.45 + 1.15 * depth) * chop * Math.sin(t * 3.65 + dr * 1.45);
+
+        for (let c = 0; c < w; c++) {
+          if (dr <= 2 && c < bankEndCol - 4) continue;
+          const idx = rowStart + c;
+
+          if (srcR >= 0 && srcR < waterRow) {
+            const localWave = waveBase + waveFine * Math.cos(c * 0.17 + t * 1.4);
+            const srcC = c + Math.round(localWave);
+            if (srcC >= 0 && srcC < w) {
+              const srcIdx = srcR * w + srcC;
+              if (chars[srcIdx] !== " ") {
+                const srcCol = colors[srcIdx];
+                const bright = (srcCol[0] + srcCol[1] + srcCol[2]) / 765.0;
+                const shimmer = 0.72 + 0.28 * Math.sin(t * 3.1 + dr * 1.7 + c * 0.24);
+                const atten = (0.56 - 0.28 * depth) * shimmer;
+                const tinted = lerpRgb(srcCol, theme.waterTint, 0.26 + 0.20 * depth);
+                colors[idx] = scaleRgb(tinted, atten);
+                if (bright > 0.72) {
+                  chars[idx] = ((c + dr) % 3 !== 0) ? "=" : "~";
+                } else if (bright > 0.44) {
+                  chars[idx] = ((c + dr) & 1) === 0 ? "~" : "-";
+                } else if (bright > 0.22) {
+                  chars[idx] = ((c + dr) % 3 !== 0) ? "-" : "·";
+                } else {
+                  chars[idx] = ".";
+                }
+                continue;
+              }
+            }
+          }
+
+          const glint = Math.sin(c * 0.27 + t * 1.15 + dr * 1.35) * Math.cos(c * 0.13 - t * 0.85 + dr * 0.7);
+          if (glint > 0.68 && fadeIn > 0.1) {
+            const gStr = ((glint - 0.68) / 0.32) * (0.65 - 0.30 * depth) * fadeIn;
+            chars[idx] = gStr > 0.34 ? "~" : "-";
+            colors[idx] = scaleRgb(theme.waterBase, 0.75 + 0.95 * gStr);
+          }
+        }
+      }
+
+      for (const [rcol, rrow, age, rCol] of ripples) {
+        if (rrow <= waterRow || rrow >= h - 1) continue;
+        const p = age / 1.55;
+        const fade = smoothstep(p / 0.18) * (1.0 - smoothstep((p - 0.35) / 0.65));
+        if (fade <= 0.08) continue;
+        const rad = Math.round(1 + p * 4.5);
+        const colDraw = scaleRgb(lerpRgb(rCol, theme.waterTint, 0.40), fade * 0.92);
+        const xL = rcol - rad, xR = rcol + rad;
+        if (xL >= 0 && xL < w) {
+          chars[rrow * w + xL] = "(";
+          colors[rrow * w + xL] = colDraw;
+        }
+        if (xR >= 0 && xR < w) {
+          chars[rrow * w + xR] = ")";
+          colors[rrow * w + xR] = colDraw;
+        }
+        if (rad >= 2) {
+          const midCol = scaleRgb(colDraw, 0.72);
+          const mCh = p < 0.5 ? "~" : "-";
+          for (const sx of [-rad + 1, rad - 1]) {
+            const x = rcol + sx;
+            if (x >= 0 && x < w) {
+              chars[rrow * w + x] = mCh;
+              colors[rrow * w + x] = midCol;
+            }
+          }
+        }
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Main 3D ASCII Sakura Moonlight Scene
+    // -----------------------------------------------------------------------
+    class SakuraMoonlightScene {
+      constructor(rawMessage, lanterns, theme, showHud) {
+        this.messages = rawMessage
+          .split("|")
+          .map((s) => formatCaptionPhrase(s))
+          .filter(Boolean);
+        this.lanternsEnabled = Boolean(lanterns);
+
+        const tIdx = THEME_ORDER.indexOf(theme);
+        this.themeIdx = tIdx >= 0 ? tIdx : 0;
+        this._prevTheme = THEMES[this.themeName];
+        this._themeBlendStart = -10.0;
+        this._themeBlendDur = 0.65;
+
+        this.showHud = showHud;
+        this._hudAlpha = showHud ? 1.0 : 0.0;
+        this.autoOrbit = true;
+        this.userYawTarget = 0.0;
+        this.userYaw = 0.0;
+        this._lastT = null;
+        this.manualGusts = [];
+        this._gustCounter = 0;
+        this._statusText = "";
+        this._statusUntil = -1.0;
+
+        this.rng = makeRng(77);
+        this.bark = buildTreeBark();
+        this.shore = buildShoreline(this.rng);
+        const built = buildBlossomClusters(this.rng);
+        this.clusters = built.pts;
+        this.heroStages = buildSakuraStageCache();
+        this.heroBlossoms = buildHeroBlossoms();
+        this.starfield = new Starfield(this.rng);
+        this.fireflies = new Fireflies(this.rng);
+        this.lanterns = new FloatingLanterns(this.rng);
+        this.falling = new FallingPetals(built.emitters, this.rng);
+
+        this._bufSize = 0;
+        this._chars = [];
+        this._colors = [];
+        this._zbuf = new Float32Array(0);
+      }
+
+      get themeName() {
+        return THEME_ORDER[this.themeIdx];
+      }
+
+      _currentTheme(t) {
+        const target = THEMES[this.themeName];
+        const blend = smoothstep((t - this._themeBlendStart) / this._themeBlendDur);
+        return lerpTheme(this._prevTheme, target, blend);
+      }
+
+      _notify(text, t, dur = 2.0) {
+        this._statusText = text;
+        this._statusUntil = t + dur;
+      }
+
+      cycleTheme(t) {
+        this._prevTheme = this._currentTheme(t);
+        this.themeIdx = (this.themeIdx + 1) % THEME_ORDER.length;
+        this._themeBlendStart = t;
+        this._notify(`theme: ${this.themeName}`, t);
+      }
+
+      toggleLanterns(t) {
+        this.lanternsEnabled = !this.lanternsEnabled;
+        this._notify(this.lanternsEnabled ? "lanterns on" : "lanterns off", t, 1.5);
+      }
+
+      triggerGust(t) {
+        this._gustCounter += 1;
+        const mDir = (this._gustCounter % 3 !== 0) ? 1.0 : -0.82;
+        this.manualGusts.push([t, mDir]);
+        this.manualGusts = this.manualGusts.filter(([gs]) => (t - gs) < 5.4);
+        this._notify("hanafubuki ~", t, 1.5);
+      }
+
+      nudgeYaw(delta, t) {
+        this.userYawTarget = clamp(this.userYawTarget + delta, -0.56, 0.56);
+        const deg = Math.round((this.userYawTarget * 180) / Math.PI);
+        this._notify(`angle ${deg >= 0 ? "+" : ""}${deg} deg`, t, 1.4);
+      }
+
+      toggleOrbit(t) {
+        if (Math.abs(this.userYawTarget) > 0.05) {
+          this.userYawTarget = 0.0;
+          this.autoOrbit = true;
+          this._notify("camera recentered", t, 1.5);
+        } else {
+          this.autoOrbit = !this.autoOrbit;
+          this._notify(this.autoOrbit ? "orbit on" : "orbit paused", t, 1.5);
+        }
+      }
+
+      toggleHud(t) {
+        this.showHud = !this.showHud;
+        if (this.showHud) this._notify("hud on", t, 1.2);
+        syncControlButtons();
+      }
+
+      resetState() {
+        this.manualGusts = [];
+        this._themeBlendStart = -10.0;
+        this._prevTheme = THEMES[this.themeName];
+        this._lastT = null;
+        this._statusUntil = -1.0;
+      }
+
+      _activeCaption(t) {
+        if (!this.messages.length || t < 4.2) return ["", 0.0, 0];
+        const elapsed = t - 4.2;
+        if (this.messages.length === 1) {
+          const msg = this.messages[0];
+          return [msg, smoothstep(elapsed / 1.6), ((msg.length * smoothstep(elapsed / 1.4)) | 0) + 1];
+        }
+        const msgPeriod = 6.2;
+        const idx = Math.floor(elapsed / msgPeriod) % this.messages.length;
+        const localT = elapsed - Math.floor(elapsed / msgPeriod) * msgPeriod;
+        const msg = this.messages[idx];
+        const vis = smoothstep(localT / 1.05) * (1.0 - smoothstep((localT - 5.05) / 0.90));
+        const reveal = ((msg.length * smoothstep(localT / 1.25)) | 0) + 1;
+        return [msg, vis, reveal];
+      }
+
+      renderToBuffer(t, width, height, cellAspect) {
+        const dt = (this._lastT === null || t < this._lastT) ? (1.0 / 60.0) : clamp(t - this._lastT, 0.001, 0.25);
+        this._lastT = t;
+
+        this.userYaw = lerp(this.userYaw, this.userYawTarget, 1.0 - Math.exp(-dt * 8.5));
+        this._hudAlpha = lerp(this._hudAlpha, this.showHud ? 1.0 : 0.0, 1.0 - Math.exp(-dt * 10.0));
+
+        if (this.manualGusts.length) {
+          this.manualGusts = this.manualGusts.filter(([gs]) => (t - gs) < 5.4);
+        }
+
+        const theme = this._currentTheme(t);
+        const activeBlossoms = theme.blossoms;
+        const size = width * height;
+
+        if (this._bufSize !== size) {
+          this._bufSize = size;
+          this._chars = new Array(size);
+          this._colors = new Array(size);
+          this._zbuf = new Float32Array(size);
+        }
+        const chars = this._chars;
+        const colors = this._colors;
+        const zbuf = this._zbuf;
+        for (let i = 0; i < size; i++) {
+          chars[i] = " ";
+          zbuf[i] = -1e9;
+        }
+
+        const scaleH = (height - 4) / (1.56 * (cellAspect / 0.50));
+        const scaleW = (width - 4) / 3.45;
+        const scale = Math.max(8.0, Math.min(scaleH, scaleW));
+        const scaleY = scale * cellAspect;
+        const cx = width * 0.50;
+        const cy = height * 0.54;
+
+        const waterRow = Math.max(4, Math.min(height - 4, Math.round(cy - WATER_Y * scaleY)));
+
+        const [globalSway, gustStrength, gustDir] = windAt(t, this.manualGusts);
+
+        const orbitFade = this.autoOrbit ? smoothstep(t / 2.4) : 0.0;
+        const autoYaw = (0.135 * Math.sin(t * 0.30) + 0.028 * Math.sin(t * 0.67)) * orbitFade;
+        const camYaw = clamp(autoYaw + this.userYaw, -0.58, 0.58);
+        const camPitch = 0.028 * Math.sin(t * 0.23 + 0.7) * orbitFade;
+        const cyaw = Math.cos(camYaw), syaw = Math.sin(camYaw);
+        const cpitch = Math.cos(camPitch), spitch = Math.sin(camPitch);
+
+        const _ltx = LIGHT[0];
+        const _lty = LIGHT[1] * cpitch + LIGHT[2] * spitch;
+        const _ltz = -LIGHT[1] * spitch + LIGHT[2] * cpitch;
+        const lx = _ltx * cyaw - _ltz * syaw;
+        const ly = _lty;
+        const lz = _ltx * syaw + _ltz * cyaw;
+
+        const project = (wx, wy, wz) => {
+          const rx = wx * cyaw + wz * syaw;
+          const tz = -wx * syaw + wz * cyaw;
+          const ry = wy * cpitch - tz * spitch;
+          const rz = wy * spitch + tz * cpitch;
+          const rzC = rz < -1.6 ? -1.6 : (rz > 1.6 ? 1.6 : rz);
+          const persp = 1.0 / (1.0 - rzC * 0.082);
+          return [
+            (cx + rx * persp * scale + 0.5) | 0,
+            (cy - ry * persp * scaleY + 0.5) | 0,
+            rz,
+          ];
+        };
+
+        const plot = (wx, wy, wz, ch, col, zBias = 0.0) => {
+          const [scol, srow, rz] = project(wx, wy, wz);
+          if (scol >= 0 && scol < width && srow >= 0 && srow < height) {
+            const idx = srow * width + scol;
+            const zVal = rz + zBias;
+            if (zVal > zbuf[idx]) {
+              zbuf[idx] = zVal;
+              chars[idx] = ch;
+              colors[idx] = col;
+            }
+          }
+        };
+
+        // 1. Mossy Left Shoreline Bank
+        const [mDark, mMid, mHi] = theme.moss;
+        const [bankEndCol] = project(-0.32, WATER_Y, 0.0);
+        for (let i = 0; i < this.shore.length; i++) {
+          const [sx, sy, sz, sch, shade, isGrass, thresh] = this.shore[i];
+          const vis = smoothstep((t - thresh) / 0.65);
+          if (vis <= 0.04) continue;
+          const gx = sx + (isGrass ? globalSway * 0.45 : 0.0);
+          const col = shade < 0.55
+            ? lerpRgb(mDark, mMid, shade / 0.55)
+            : lerpRgb(mMid, mHi, (shade - 0.55) / 0.45);
+          plot(gx, sy, sz, sch, scaleRgb(col, vis), 0.05);
+        }
+
+        // 2. Sculpted 3D Sakura Trunk, Roots, Boughs & Twigs
+        const [bDark, bMid, bRim] = theme.bark;
+        const barkMax = BARK_RAMP.length - 1;
+        const flutterAmp = 0.008 + 0.014 * gustStrength;
+        const flutterFreq = 1.6 + 2.4 * gustStrength;
+
+        for (let i = 0; i < this.bark.length; i++) {
+          const [bx, by, bz, nx, ny, nz, grain, thresh, swayW, phase] = this.bark[i];
+          const vis = smoothstep((t - thresh) / 0.42);
+          if (vis <= 0.04) continue;
+          const swX = (globalSway * 0.95 + flutterAmp * Math.sin(t * flutterFreq + phase)) * swayW;
+          const swY = -Math.abs(swX) * 0.16;
+          const [scol, srow, rz] = project(bx + swX, by + swY, bz);
+          if (scol >= 0 && scol < width && srow >= 0 && srow <= waterRow) {
+            const idx = srow * width + scol;
+            if (rz > zbuf[idx]) {
+              zbuf[idx] = rz;
+              let ndotl = nx * lx + ny * ly + nz * lz;
+              if (ndotl < 0.0) ndotl = 0.0;
+              const rim = Math.pow(Math.max(0.0, nx * 0.65 + ny * 0.55), 2.2) * 0.34;
+              const lum = clamp(0.16 + 0.64 * ndotl + rim + grain, 0.08, 0.98);
+              const col = lum < 0.56
+                ? lerpRgb(bDark, bMid, lum / 0.56)
+                : lerpRgb(bMid, bRim, (lum - 0.56) / 0.44);
+              chars[idx] = BARK_RAMP[(lum * barkMax) | 0];
+              colors[idx] = scaleRgb(col, vis);
+            }
+          }
+        }
+
+        // 3. 3D Lush Sakura Blossom Clusters
+        const rampMax = BLOSSOM_RAMP.length - 1;
+        const cFlutterAmp = 0.015 + 0.026 * gustStrength;
+        const cFlutterFreq = 1.85 + 2.60 * gustStrength;
+
+        for (let i = 0; i < this.clusters.length; i++) {
+          const [cx0, cy0, cz0, nx, ny, nz, ao, palIdx, thresh, swayW, phase] = this.clusters[i];
+          const bloom = smoothstep((t - thresh) / 0.95);
+          if (bloom <= 0.05) continue;
+          const swX = (globalSway * 1.05 + cFlutterAmp * Math.sin(t * cFlutterFreq + phase)) * swayW;
+          const swY = -Math.abs(swX) * 0.14 + 0.008 * Math.cos(t * 1.4 + phase) * swayW;
+          const [scol, srow, rz] = project(cx0 + swX, cy0 + swY, cz0);
+          if (scol >= 0 && scol < width && srow >= 0 && srow < waterRow) {
+            const idx = srow * width + scol;
+            if (rz > zbuf[idx]) {
+              zbuf[idx] = rz;
+              let ndotl = nx * lx + ny * ly + nz * lz;
+              if (ndotl < 0.0) ndotl = 0.0;
+              const moonRim = Math.pow(Math.max(0.0, nx * 0.60 + ny * 0.65), 2.0) * 0.24;
+              let lum = clamp((0.24 + 0.68 * ndotl) * ao + moonRim, 0.10, 0.99);
+              lum *= (0.72 + 0.28 * bloom);
+              const [cDeep, cMid, cHi] = activeBlossoms[palIdx];
+              const col = lum < 0.52
+                ? lerpRgb(cDeep, cMid, lum / 0.52)
+                : lerpRgb(cMid, cHi, (lum - 0.52) / 0.48);
+              chars[idx] = BLOSSOM_RAMP[(lum * rampMax) | 0];
+              colors[idx] = scaleRgb(col, bloom);
+            }
+          }
+        }
+
+        // 4. Sculpted 5-Petal Hero Sakura Blossoms
+        let blossomsOpen = 0;
+        for (let hi = 0; hi < this.heroBlossoms.length; hi++) {
+          const hspec = this.heroBlossoms[hi];
+          const bloom = smoothstep((t - hspec.openStart) / hspec.openDur);
+          if (bloom >= 0.90) blossomsOpen++;
+          if (bloom <= 0.04) continue;
+
+          const sz = hspec.size * (0.34 + 0.66 * bloom);
+          const swX = (globalSway * 1.05 + cFlutterAmp * Math.sin(t * cFlutterFreq + hspec.phase)) * hspec.swayW;
+          const swY = -Math.abs(swX) * 0.14;
+
+          const swRz = hspec.rz - gustDir * gustStrength * 0.12 + 0.05 * Math.sin(t * 1.5 + hspec.phase);
+          const swRx = hspec.rx + 0.04 * Math.cos(t * 1.2 + hspec.phase);
+          const crx = Math.cos(swRx), srx = Math.sin(swRx);
+          const cry = Math.cos(hspec.ry), sry = Math.sin(hspec.ry);
+          const crz = Math.cos(swRz), srz = Math.sin(swRz);
+
+          const r00 = cry * crz;
+          const r01 = -cry * srz * crx + sry * srx;
+          const r02 = cry * srz * srx + sry * crx;
+          const r10 = srz;
+          const r11 = crz * crx;
+          const r12 = -crz * srx;
+          const r20 = -sry * crz;
+          const r21 = sry * srz * crx + cry * srx;
+          const r22 = -sry * srz * srx + cry * crx;
+
+          const baseX = hspec.x + swX;
+          const baseY = hspec.y + swY;
+          const baseZ = hspec.z;
+
+          const stageIdx = Math.round(bloom * (BLOOM_STAGES - 1));
+          const stagePts = this.heroStages[stageIdx];
+          const [cDeep, cMid, cHi] = activeBlossoms[hspec.palette];
+
+          for (let pi = 0; pi < stagePts.length; pi++) {
+            const [px, py, pz, nx, ny, nz, v, isStamen] = stagePts[pi];
+            const spx = px * sz, spy = py * sz, spz = pz * sz;
+            const wx = r00 * spx + r01 * spy + r02 * spz + baseX;
+            const wy = r10 * spx + r11 * spy + r12 * spz + baseY;
+            const wz = r20 * spx + r21 * spy + r22 * spz + baseZ;
+
+            const [scol, srow, rzCam] = project(wx, wy, wz);
+            const zHero = rzCam + 0.14;
+            if (scol >= 0 && scol < width && srow >= 0 && srow < waterRow) {
+              const idx = srow * width + scol;
+              if (zHero > zbuf[idx]) {
+                zbuf[idx] = zHero;
+                if (isStamen) {
+                  chars[idx] = v < 0.05 ? "*" : "·";
+                  colors[idx] = scaleRgb(theme.stamen, bloom);
+                } else {
+                  const wnx = r00 * nx + r01 * ny + r02 * nz;
+                  const wny = r10 * nx + r11 * ny + r12 * nz;
+                  const wnz = r20 * nx + r21 * ny + r22 * nz;
+                  const ndotl = Math.max(0.0, wnx * lx + wny * ly + wnz * lz);
+                  const tipGlow = 0.24 * Math.pow(v, 1.7);
+                  const lum = clamp(0.32 + 0.54 * ndotl + tipGlow, 0.18, 0.99);
+                  const col = lum < 0.50
+                    ? lerpRgb(cDeep, cMid, lum / 0.50)
+                    : lerpRgb(cMid, cHi, (lum - 0.50) / 0.50);
+                  chars[idx] = BLOSSOM_RAMP[(lum * rampMax) | 0];
+                  colors[idx] = col;
+                }
+              }
+            }
+          }
+        }
+
+        // 5. Optional Floating Paper Sky Lanterns
+        if (this.lanternsEnabled) {
+          const activeLanterns = this.lanterns.activeLanterns(t, globalSway);
+          for (const [lwx, lwy, lwz, lfade, flick] of activeLanterns) {
+            const [lcol, lrow, lrz] = project(lwx, lwy, lwz);
+            const lzDraw = lrz + 0.18;
+            const cCore = scaleRgb([255, 242, 186], lfade * flick);
+            const cBody = scaleRgb([255, 168, 72], lfade * flick);
+            const cRim = scaleRgb([214, 102, 46], lfade * 0.90);
+            const cHalo = scaleRgb([255, 178, 86], lfade * flick * 0.42);
+            const sprite = [
+              [-1, -1, ".", cRim], [0, -1, "-", cRim], [1, -1, ".", cRim],
+              [-1,  0, "(", cBody], [0,  0, "|", cCore], [1,  0, ")", cBody],
+              [-1,  1, "'", cRim], [0,  1, "-", cRim], [1,  1, "'", cRim],
+              [-2,  0, "·", cHalo], [2, 0, "·", cHalo],
+            ];
+            for (const [dc, dr, lch, lrgb] of sprite) {
+              const ci = lcol + dc;
+              const ri = lrow + dr;
+              if (ci >= 0 && ci < width && ri >= 0 && ri < waterRow) {
+                const idx = ri * width + ci;
+                if (lzDraw > zbuf[idx]) {
+                  zbuf[idx] = lzDraw;
+                  chars[idx] = lch;
+                  colors[idx] = lrgb;
+                }
+              }
+            }
+          }
+        }
+
+        // 6. Full Moon with Crater Texture & Atmospheric Halo
+        drawFullMoon(t, width, waterRow, cx, cy, scale, scaleY, camYaw, theme, chars, colors, zbuf);
+
+        // 7. Twinkling Starfield & Shooting Stars
+        this.starfield.draw(t, width, waterRow, camYaw, chars, colors, zbuf);
+
+        // 8. Falling Sakura Petals / Momiji Leaves / Winter Snow
+        const { petals: activeFalling, ripples: rawRipples } = this.falling.activePetalsAndRipples(
+          t, globalSway, activeBlossoms, this.themeName, this.manualGusts
+        );
+        for (let i = 0; i < activeFalling.length; i++) {
+          const [px, py, pz, c1, c2, col] = activeFalling[i];
+          const [scol, srow, rz] = project(px, py, pz);
+          const zPetal = rz + 0.35;
+          if (scol >= 0 && scol < width && srow >= 0 && srow < waterRow) {
+            const idx = srow * width + scol;
+            if (zPetal > zbuf[idx]) {
+              zbuf[idx] = zPetal;
+              chars[idx] = c1;
+              colors[idx] = col;
+            }
+          }
+          if (scol + 1 >= 0 && scol + 1 < width && srow >= 0 && srow < waterRow && c2 !== " ") {
+            const idx = srow * width + scol + 1;
+            if (zPetal > zbuf[idx]) {
+              zbuf[idx] = zPetal;
+              chars[idx] = c2;
+              colors[idx] = col;
+            }
+          }
+        }
+
+        // 9. Golden Fireflies
+        const motes = this.fireflies.activeMotes(t, globalSway, theme.firefly);
+        for (let i = 0; i < motes.length; i++) {
+          const [fx, fy, fz, fch, fcol] = motes[i];
+          const [scol, srow, rz] = project(fx, fy, fz);
+          if (scol >= 0 && scol < width && srow >= 0 && srow < waterRow) {
+            const idx = srow * width + scol;
+            if (rz + 0.25 > zbuf[idx]) {
+              zbuf[idx] = rz + 0.25;
+              chars[idx] = fch;
+              colors[idx] = fcol;
+            }
+          }
+        }
+
+        // Project water surface petal ripples
+        const projRipples = [];
+        for (const [rwx, rwz, rage, rcolRgb] of rawRipples) {
+          const [rScol] = project(rwx, WATER_Y, rwz);
+          const rSrow = waterRow + 1 + ((clamp((rwz + 0.5) / 1.1) * Math.max(1, height - waterRow - 4)) | 0);
+          projRipples.push([rScol, rSrow, rage, rcolRgb]);
+        }
+
+        // 10. Real-Time Rippling Lake Reflection
+        drawLakeReflection(t, width, height, waterRow, bankEndCol, gustStrength, theme, projRipples, chars, colors);
+
+        let letterCount = 0;
+        for (let i = 0; i < size; i++) {
+          if (chars[i] !== " ") letterCount++;
+        }
+
+        // 11. Minimalist Poetic Caption
+        const [msg, msgVis, reveal] = this._activeCaption(t);
+        if (msgVis > 0.03 && msg) {
+          const msgRow = Math.max(1, height - 3);
+          const startCol = Math.max(0, ((width - msg.length) / 2) | 0);
+          const captionCol = scaleRgb(lerpRgb([244, 236, 244], theme.moonHi, 0.35), msgVis);
+          const padLo = Math.max(0, startCol - 2);
+          const padHi = Math.min(width, startCol + msg.length + 2);
+          if (msgVis > 0.15) {
+            for (let colI = padLo; colI < padHi; colI++) {
+              const idx = msgRow * width + colI;
+              if (msgVis > 0.45) {
+                chars[idx] = " ";
+              } else if (colors[idx]) {
+                colors[idx] = scaleRgb(colors[idx], 1.0 - msgVis);
+              }
+            }
+          }
+          const shown = Math.min(msg.length, reveal);
+          for (let i = 0; i < shown; i++) {
+            const ch = msg[i];
+            const colI = startCol + i;
+            if (colI >= 0 && colI < width && ch !== " ") {
+              const idx = msgRow * width + colI;
+              chars[idx] = ch;
+              colors[idx] = captionCol;
+            }
+          }
+        }
+
+        // 12. Subtle Corner HUD
+        const writeText = (row, col, text, colRgb) => {
+          if (row < 0 || row >= height) return;
+          for (const padX of [col - 1, col + text.length]) {
+            if (padX >= 0 && padX < width) chars[row * width + padX] = " ";
+          }
+          for (let i = 0; i < text.length; i++) {
+            const x = col + i;
+            if (x >= 0 && x < width) {
+              const idx = row * width + x;
+              chars[idx] = text[i];
+              colors[idx] = colRgb;
+            }
+          }
+        };
+
+        if (this._hudAlpha > 0.04) {
+          const ha = this._hudAlpha;
+          const hudDim = scaleRgb([138, 134, 152], ha);
+          const hudAccent = scaleRgb(theme.hudAccent, ha);
+
+          const timerStr = `t ${t.toFixed(2).padStart(5, " ")}s`;
+          writeText(0, width - timerStr.length - 2, timerStr, hudDim);
+
+          if (this._statusText && t < this._statusUntil) {
+            const stFade = smoothstep((this._statusUntil - t) / 0.55);
+            writeText(0, 2, this._statusText, scaleRgb(hudAccent, stFade));
+          }
+
+          if (height >= 12) {
+            const stat1 = `blossoms ${blossomsOpen}/${this.heroBlossoms.length}`;
+            const pLabel = this.themeName === "winter" ? "snowflakes" : (this.themeName === "autumn" ? "leaves" : "petals");
+            const stat2 = `${pLabel} ${activeFalling.length}`;
+            const stat3 = `letters ${letterCount.toLocaleString("en-US")}  |  theme ${this.themeName}`;
+            writeText(height - 2, 2, stat1, blossomsOpen === this.heroBlossoms.length ? hudAccent : hudDim);
+            writeText(height - 2, 2 + stat1.length + 4, stat2, hudDim);
+            writeText(height - 1, 2, stat3, hudDim);
+          }
+        }
+
+        return { chars, colors };
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // High-DPI Monospace Canvas Setup (60 FPS via requestAnimationFrame)
+    // -----------------------------------------------------------------------
+    const canvas = document.getElementById("stage");
+    const ctx = canvas.getContext("2d", { alpha: false });
+    const controlsEl = document.getElementById("controls");
+    const restoreHudEl = document.getElementById("restore-hud");
+
+    const scene = new SakuraMoonlightScene(
+      paramMsg !== null ? paramMsg : DEFAULT_MESSAGE,
+      paramLanterns,
+      paramTheme,
+      !paramNoHud
+    );
+
+    let gridW = 100;
+    let gridH = 44;
+    let charW = 8;
+    let charH = 16;
+    let fontSize = 14;
+    let offsetX = 0;
+    let offsetY = 0;
+    let fontSpec = "";
+
+    function syncControlButtons() {
+      if (scene.showHud) {
+        controlsEl.classList.remove("hidden");
+        restoreHudEl.classList.remove("visible");
+      } else {
+        controlsEl.classList.add("hidden");
+        restoreHudEl.classList.add("visible");
+      }
+    }
+    syncControlButtons();
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+
+      canvas.width = Math.max(1, Math.floor(vw * dpr));
+      canvas.height = Math.max(1, Math.floor(vh * dpr));
+      canvas.style.width = `${vw}px`;
+      canvas.style.height = `${vh}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const targetFont = Math.min(16, Math.max(9.5, Math.min(vw / 68, vh / 44)));
+      fontSize = Math.round(targetFont * 2) / 2;
+      fontSpec = `${fontSize}px "JetBrains Mono", "Cascadia Code", "Fira Code", "Consolas", "DejaVu Sans Mono", "Courier New", monospace`;
+      ctx.font = fontSpec;
+      charW = ctx.measureText("M").width;
+      charH = Math.round(fontSize * 1.18);
+
+      gridW = Math.max(40, Math.floor(vw / charW));
+      gridH = Math.max(24, Math.floor(vh / charH));
+      offsetX = Math.floor((vw - gridW * charW) * 0.5);
+      offsetY = Math.floor((vh - gridH * charH) * 0.5);
+    }
+
+    window.addEventListener("resize", resize);
+    resize();
+
+    let t0 = performance.now();
+    const nowSec = () => (performance.now() - t0) / 1000.0;
+
+    function triggerAction(action) {
+      const t = nowSec();
+      if (action === "wind") scene.triggerGust(t);
+      else if (action === "theme") scene.cycleTheme(t);
+      else if (action === "lanterns") scene.toggleLanterns(t);
+      else if (action === "orbit") scene.toggleOrbit(t);
+      else if (action === "hud") scene.toggleHud(t);
+      else if (action === "replay") {
+        t0 = performance.now();
+        scene.resetState();
+      }
+    }
+
+    controlsEl.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-action]");
+      if (btn) {
+        e.stopPropagation();
+        triggerAction(btn.dataset.action);
+      }
+    });
+    restoreHudEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      triggerAction("hud");
+    });
+
+    // Keyboard controls (same bindings as Python)
+    window.addEventListener("keydown", (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = nowSec();
+      const k = e.key.toLowerCase();
+      if (e.code === "Space" || k === " ") {
+        e.preventDefault();
+        scene.triggerGust(t);
+      } else if (k === "c") {
+        scene.cycleTheme(t);
+      } else if (k === "l") {
+        scene.toggleLanterns(t);
+      } else if (e.key === "ArrowLeft" || k === "a") {
+        e.preventDefault();
+        scene.nudgeYaw(-0.18, t);
+      } else if (e.key === "ArrowRight" || k === "d") {
+        e.preventDefault();
+        scene.nudgeYaw(0.18, t);
+      } else if (k === "o" || k === "0") {
+        scene.toggleOrbit(t);
+      } else if (k === "h") {
+        scene.toggleHud(t);
+      } else if (k === "r") {
+        t0 = performance.now();
+        scene.resetState();
+      }
+    });
+
+    // Pointer / Touch drag to rotate 3D + click/tap for hanafubuki wind gust
+    let pointerDown = false;
+    let pointerStartX = 0;
+    let pointerLastX = 0;
+    let pointerMoved = false;
+
+    canvas.addEventListener("pointerdown", (e) => {
+      pointerDown = true;
+      pointerStartX = e.clientX;
+      pointerLastX = e.clientX;
+      pointerMoved = false;
+      canvas.classList.add("dragging");
+      canvas.setPointerCapture(e.pointerId);
+    });
+
+    canvas.addEventListener("pointermove", (e) => {
+      if (!pointerDown) return;
+      const dx = e.clientX - pointerLastX;
+      pointerLastX = e.clientX;
+      if (Math.abs(e.clientX - pointerStartX) > 6) {
+        pointerMoved = true;
+      }
+      if (pointerMoved) {
+        const yawDelta = (dx / Math.max(240, window.innerWidth)) * 1.65;
+        scene.userYawTarget = clamp(scene.userYawTarget + yawDelta, -0.56, 0.56);
+      }
+    });
+
+    const endPointer = (e) => {
+      if (!pointerDown) return;
+      pointerDown = false;
+      canvas.classList.remove("dragging");
+      if (!pointerMoved) {
+        scene.triggerGust(nowSec());
+      }
+      try {
+        canvas.releasePointerCapture(e.pointerId);
+      } catch (_) {}
+    };
+    canvas.addEventListener("pointerup", endPointer);
+    canvas.addEventListener("pointercancel", endPointer);
+
+    // -----------------------------------------------------------------------
+    // 60 FPS Render Loop
+    // -----------------------------------------------------------------------
+    function frame() {
+      const t = nowSec();
+      const cellAspect = charW / charH;
+      const { chars, colors } = scene.renderToBuffer(t, gridW, gridH, cellAspect);
+
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+
+      ctx.font = fontSpec;
+      ctx.textBaseline = "top";
+
+      let lastColor = "";
+      for (let r = 0; r < gridH; r++) {
+        const y = offsetY + r * charH;
+        const rowStart = r * gridW;
+        for (let c = 0; c < gridW; c++) {
+          const idx = rowStart + c;
+          const ch = chars[idx];
+          if (ch === " ") continue;
+          const col = colors[idx];
+          const css = `rgb(${col[0]},${col[1]},${col[2]})`;
+          if (css !== lastColor) {
+            ctx.fillStyle = css;
+            lastColor = css;
+          }
+          ctx.fillText(ch, offsetX + c * charW, y);
+        }
+      }
+
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  })();
+  </script>
+</body>
+</html>

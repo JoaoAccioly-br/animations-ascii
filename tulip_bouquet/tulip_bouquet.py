@@ -1340,16 +1340,15 @@ class TulipBouquetScene:
     def __init__(
         self,
         message: str,
-        hearts: bool = False,
+        hearts: bool = True,
         theme: str = DEFAULT_THEME,
         show_hud: bool = True,
     ) -> None:
+        self.base_messages = [part.strip() for part in message.split("|") if part.strip()]
         self.hearts_enabled = hearts
-        raw_parts = [part.strip() for part in message.split("|") if part.strip()]
-        if hearts and raw_parts and not any(tok in p for p in raw_parts for tok in ("<3", "♥", "❤")):
-            raw_parts[-1] = f"{raw_parts[-1]}  <3"
-        self.messages = raw_parts
-        self.message = raw_parts[0] if raw_parts else ""
+        self.messages: list[str] = []
+        self.message = ""
+        self._sync_messages()
 
         # Theme & smooth crossfade state
         self.theme_idx = THEME_ORDER.index(theme) if theme in THEME_ORDER else 0
@@ -1400,11 +1399,23 @@ class TulipBouquetScene:
         self._status_text = text
         self._status_until = t + dur
 
+    def _sync_messages(self) -> None:
+        parts = list(self.base_messages)
+        if self.hearts_enabled and parts and not any(tok in p for p in parts for tok in ("<3", "♥", "❤")):
+            parts[-1] = f"{parts[-1]}  <3"
+        self.messages = parts
+        self.message = parts[0] if parts else ""
+
     def cycle_theme(self, t: float) -> None:
         self._prev_palettes = self._current_palettes(t)
         self.theme_idx = (self.theme_idx + 1) % len(THEME_ORDER)
         self._theme_blend_start = t
         self._notify(f"theme: {self.theme_name}", t)
+
+    def toggle_hearts(self, t: float) -> None:
+        self.hearts_enabled = not self.hearts_enabled
+        self._sync_messages()
+        self._notify("hearts on <3" if self.hearts_enabled else "hearts off", t, dur=1.5)
 
     def trigger_gust(self, t: float) -> None:
         self._gust_counter += 1
@@ -1851,9 +1862,16 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--hearts",
+        dest="hearts",
         action="store_true",
-        default=False,
-        help="Add optional floating '<3' hearts around the bouquet and '<3' to the caption",
+        default=True,
+        help="Enable floating '<3' hearts around the bouquet and '<3' in the caption (enabled by default)",
+    )
+    parser.add_argument(
+        "--no-hearts",
+        dest="hearts",
+        action="store_false",
+        help="Disable floating '<3' hearts and caption heart",
     )
     parser.add_argument(
         "--theme",
@@ -1936,6 +1954,8 @@ def main() -> None:
                             scene.trigger_gust(t)
                         elif key == "c":
                             scene.cycle_theme(t)
+                        elif key == "v":
+                            scene.toggle_hearts(t)
                         elif key in ("left", "a"):
                             scene.nudge_yaw(-0.18, t)
                         elif key in ("right", "d"):
