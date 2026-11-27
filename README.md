@@ -1,38 +1,38 @@
 # Animations ASCII
 
-Coleção de animações 3D em ASCII TrueColor — **zero dependências** em Python (Linux, macOS e Windows PowerShell/CMD) e versões interativas em HTML para navegador/GitHub Pages.
+A collection of 3D TrueColor ASCII animations — **zero dependencies** in pure Python (Linux, macOS, and Windows PowerShell/CMD) paired with interactive 60 FPS HTML5 `<canvas>` versions for the browser and GitHub Pages.
 
-## Estrutura
+## Structure
 
 ```text
 animations_ascii/
 ├── tulip_bouquet/
-│   ├── tulip_bouquet.py              # Versão terminal (Python 3, zero dependências)
-│   └── index.html                    # Versão navegador (60 FPS, teclado + toque/mouse)
+│   ├── tulip_bouquet.py              # Terminal version (Python 3, zero dependencies)
+│   └── index.html                    # Browser version (60 FPS, keyboard + touch/mouse)
 ├── sakura_moonlight/
-│   ├── sakura_moonlight.py           # Versão terminal (Python 3, zero dependências)
-│   └── index.html                    # Versão navegador (60 FPS, teclado + toque/mouse)
+│   ├── sakura_moonlight.py           # Terminal version (Python 3, zero dependencies)
+│   └── index.html                    # Browser version (60 FPS, keyboard + touch/mouse)
 ├── bioluminescent_jellyfish/
-│   ├── bioluminescent_jellyfish.py   # Versão terminal (Python 3, zero dependências)
-│   └── index.html                    # Versão navegador (60 FPS, teclado + toque/mouse)
+│   ├── bioluminescent_jellyfish.py   # Terminal version (Python 3, zero dependencies)
+│   └── index.html                    # Browser version (60 FPS, keyboard + touch/mouse)
 └── saturn_cosmos/
-    ├── saturn_cosmos.py              # Versão terminal (Python 3, zero dependências)
-    └── index.html                    # Versão navegador (60 FPS, teclado + toque/mouse)
+    ├── saturn_cosmos.py              # Terminal version (Python 3, zero dependencies)
+    └── index.html                    # Browser version (60 FPS, keyboard + touch/mouse)
 ```
 
 ---
 
 ## 🌷 Tulip Bouquet (`tulip_bouquet/`)
 
-Um buquê 3D de 12 tulipas com 16 estágios de desabrochar, papel translúcido, laço de cetim se amarrando, rajadas de brisa, órbita 3D, borboleta pousando nas flores, corações `<3` flutuantes, vagalumes e estrelas cadentes.
+A 3D bouquet of 12 tulips with 16 blooming stages, translucent wrapping paper, a self-tying satin ribbon, breeze gusts, smooth 3D orbit, a butterfly landing on the blossoms, floating `<3` hearts, fireflies, and shooting stars.
 
-### Rodar no terminal
+### Run in the terminal
 
 **Linux / macOS:**
 ```bash
 python3 tulip_bouquet/tulip_bouquet.py
 python3 tulip_bouquet/tulip_bouquet.py --fps 60 --theme lavender
-python3 tulip_bouquet/tulip_bouquet.py --msg "P A R A   V O C E|C O M   C A R I N H O" --no-hud
+python3 tulip_bouquet/tulip_bouquet.py --msg "F O R   Y O U|W I T H   L O V E" --no-hud
 ```
 
 **Windows (PowerShell / CMD):**
@@ -41,51 +41,51 @@ python tulip_bouquet\tulip_bouquet.py
 python tulip_bouquet\tulip_bouquet.py --fps 60 --theme sunset
 ```
 
-#### Opções CLI
-* `--msg "TEXTO"` — legenda personalizada (use `|` para alternar várias frases)
-* `--theme {pink,red,lavender,yellow,sunset,ivory}` — tema de cor inicial
-* `--hearts` / `--no-hearts` — ativa ou desativa corações `<3` flutuando em 3D e na legenda *(ativado por padrão)*
-* `--no-hud` — inicia no modo limpo sem HUD
-* `--fps N` — FPS alvo (padrão `60`)
-* `--snapshot T` — renderiza um único frame no segundo `T` e sai
+#### CLI Options
+* `--msg "TEXT"` — custom caption (use `|` to cycle through multiple phrases)
+* `--theme {pink,red,lavender,yellow,sunset,ivory}` — initial color theme
+* `--hearts` / `--no-hearts` — enable or disable floating 3D `<3` hearts and caption hearts *(enabled by default)*
+* `--no-hud` — start in clean mode without the corner HUD
+* `--fps N` — target FPS (default `60`)
+* `--snapshot T` — render a single frame at timestamp `T` seconds and exit
 
-### Rodar no navegador / GitHub Pages
+### Run in the browser / GitHub Pages
 
-Abra `tulip_bouquet/index.html` diretamente no navegador (ou publique o repositório no GitHub Pages e acesse `/tulip_bouquet/`).
+Open `tulip_bouquet/index.html` directly in your browser (or deploy the repository to GitHub Pages and visit `/tulip_bouquet/`).
 
-Parâmetros aceitos na URL (use `-` entre palavras e `|` entre frases; o espaçamento estético é aplicado automaticamente):
+Supported URL parameters (use `-` between words and `|` between phrases; aesthetic letter spacing is applied automatically):
 ```text
 tulip_bouquet/?theme=lavender
-tulip_bouquet/?msg=PARA-VOCE|COM-CARINHO&nohud=1
+tulip_bouquet/?msg=FOR-YOU|WITH-LOVE&nohud=1
 tulip_bouquet/?hearts=0
 ```
 
-### Controles interativos (terminal e navegador)
+### Interactive controls (terminal & browser)
 
-| Tecla / Ação | Efeito |
+| Key / Action | Effect |
 | --- | --- |
-| `Espaço` *(ou clique/toque no HTML)* | Dispara rajada de vento + chuva de pétalas |
-| `c` | Troca o tema de cor com transição suave |
-| `v` | Liga/desliga corações `<3` ao vivo |
-| `←` / `→` ou `a` / `d` *(ou arrastar no HTML)* | Gira o buquê em 3D |
-| `o` / `0` | Centraliza a câmera / pausa ou retoma a órbita |
-| `h` | Oculta ou exibe o HUD (modo presente) |
-| `r` | Reinicia a animação do zero |
-| `q` / `Esc` *(no terminal)* | Sai |
+| `Space` *(or click/tap in HTML)* | Trigger a breeze gust + falling petal shower |
+| `c` | Cycle color theme with smooth crossfade |
+| `v` | Toggle `<3` hearts live |
+| `←` / `→` or `a` / `d` *(or drag in HTML)* | Orbit the bouquet in 3D |
+| `o` / `0` | Recenter camera / toggle auto-orbit |
+| `h` | Toggle HUD (clean / gift mode) |
+| `r` | Replay the animation from the start |
+| `q` / `Esc` *(terminal)* | Quit |
 
 ---
 
 ## 🌸 Sakura Moonlight (`sakura_moonlight/`)
 
-Uma cerejeira japonesa arqueada em 3D crescendo sobre um lago noturno sob a lua cheia, com flores de 5 pétalas desabrochando em cascata, reflexo ondulado em tempo real na água, chuva de pétalas (*hanafubuki*) com ondulações ao tocar o lago, vagalumes, estrelas cadentes e lanternas flutuantes opcionais.
+An arching 3D Japanese cherry blossom tree growing over a moonlit lake under a full moon, with 5-petal flowers blooming in cascade, real-time rippling lake reflections, drifting petal snow (*hanafubuki*) creating water ripples on impact, fireflies, shooting stars, and optional floating paper lanterns.
 
-### Rodar no terminal
+### Run in the terminal
 
 **Linux / macOS:**
 ```bash
 python3 sakura_moonlight/sakura_moonlight.py
 python3 sakura_moonlight/sakura_moonlight.py --theme midnight --lanterns
-python3 sakura_moonlight/sakura_moonlight.py --msg "S A K U R A   M O O N|S O B   O   L U A R" --no-hud
+python3 sakura_moonlight/sakura_moonlight.py --msg "S A K U R A   M O O N|U N D E R   M O O N L I G H T" --no-hud
 ```
 
 **Windows (PowerShell / CMD):**
@@ -94,44 +94,44 @@ python sakura_moonlight\sakura_moonlight.py
 python sakura_moonlight\sakura_moonlight.py --theme autumn --lanterns
 ```
 
-#### Opções CLI
-* `--msg "TEXTO"` — legenda personalizada (use `|` para alternar várias frases)
-* `--theme {sakura,midnight,autumn,sunset,winter}` — tema atmosférico inicial *(altera flores, lua, casca, água e partículas)*
-* `--lanterns` — ativa lanternas de papel flutuantes refletidas no lago
-* `--no-hud` — inicia no modo limpo sem HUD
-* `--fps N` — FPS alvo (padrão `60`)
-* `--snapshot T` — renderiza um único frame no segundo `T` e sai
+#### CLI Options
+* `--msg "TEXT"` — custom caption (use `|` to cycle through multiple phrases)
+* `--theme {sakura,midnight,autumn,sunset,winter}` — initial atmospheric theme *(shifts blossoms, moon, bark, water, and particles)*
+* `--lanterns` — enable floating paper lanterns reflected on the lake
+* `--no-hud` — start in clean mode without the corner HUD
+* `--fps N` — target FPS (default `60`)
+* `--snapshot T` — render a single frame at timestamp `T` seconds and exit
 
-### Rodar no navegador / GitHub Pages
+### Run in the browser / GitHub Pages
 
-Abra `sakura_moonlight/index.html` diretamente no navegador (ou acesse `/sakura_moonlight/` no GitHub Pages).
+Open `sakura_moonlight/index.html` directly in your browser (or visit `/sakura_moonlight/` on GitHub Pages).
 
-Parâmetros aceitos na URL:
+Supported URL parameters:
 ```text
 sakura_moonlight/?theme=midnight&lanterns=1
-sakura_moonlight/?msg=SOB-O-LUAR|SAKURA&theme=sunset&nohud=1
+sakura_moonlight/?msg=UNDER-MOONLIGHT|SAKURA&theme=sunset&nohud=1
 ```
 
-### Controles interativos (terminal e navegador)
+### Interactive controls (terminal & browser)
 
-| Tecla / Ação | Efeito |
+| Key / Action | Effect |
 | --- | --- |
-| `Espaço` *(ou clique/toque no HTML)* | Dispara rajada de vento *hanafubuki* + tempestade de pétalas |
-| `c` | Troca o tema atmosférico com transição suave (`sakura`, `midnight`, `autumn`, `sunset`, `winter`) |
-| `l` | Liga/desliga lanternas flutuantes ao vivo |
-| `←` / `→` ou `a` / `d` *(ou arrastar no HTML)* | Gira a cena em 3D |
-| `o` / `0` | Centraliza a câmera / pausa ou retoma a órbita |
-| `h` | Oculta ou exibe o HUD (modo limpo) |
-| `r` | Reinicia a animação do zero |
-| `q` / `Esc` *(no terminal)* | Sai |
+| `Space` *(or click/tap in HTML)* | Trigger a *hanafubuki* wind gust + sakura petal storm |
+| `c` | Cycle atmospheric theme with smooth crossfade (`sakura`, `midnight`, `autumn`, `sunset`, `winter`) |
+| `l` | Toggle floating paper lanterns live |
+| `←` / `→` or `a` / `d` *(or drag in HTML)* | Orbit the scene in 3D |
+| `o` / `0` | Recenter camera / toggle auto-orbit |
+| `h` | Toggle HUD (clean mode) |
+| `r` | Replay the animation from the start |
+| `q` / `Esc` *(terminal)* | Quit |
 
 ---
 
 ## 🪼 Bioluminescent Jellyfish (`bioluminescent_jellyfish/`)
 
-Uma água-viva 3D translúcida com efeito Fresnel, núcleo interno brilhante em trevo de 4 folhas, 8 nervuras bioluminescentes pulsando em onda do topo do sino até as pontas dos 4 braços orais e 16 tentáculos ondulantes em 3D, rodeada por cardumes de peixes abissais, uma arraia-manta deslizando ao fundo, algas marinhas balançando, plâncton em espiral, bolhas subindo e feixes de luz subaquáticos.
+A translucent 3D Fresnel-lit jellyfish with a glowing 4-leaf clover inner core and 8 bioluminescent ribs pulsing in a travelling light wave from the crown down through 4 frilly oral arms and 16 undulating 3D tentacles — surrounded by schools of deep-sea fish, a gliding abyssal manta ray, swaying sea kelp, spiraling plankton, rising bubbles, and overhead sunbeams.
 
-### Rodar no terminal
+### Run in the terminal
 
 **Linux / macOS:**
 ```bash
@@ -146,43 +146,43 @@ python bioluminescent_jellyfish\bioluminescent_jellyfish.py
 python bioluminescent_jellyfish\bioluminescent_jellyfish.py --theme coral
 ```
 
-#### Opções CLI
-* `--msg "TEXTO"` — legenda personalizada (use `|` para alternar várias frases)
-* `--theme {abyss,violet,emerald,coral,ghost}` — tema bioluminescente inicial
-* `--no-rays` — desativa os feixes sutis de luz vindos da superfície
-* `--no-hud` — inicia no modo limpo sem HUD
-* `--fps N` — FPS alvo (padrão `60`)
-* `--snapshot T` — renderiza um único frame no segundo `T` e sai
+#### CLI Options
+* `--msg "TEXT"` — custom caption (use `|` to cycle through multiple phrases)
+* `--theme {abyss,violet,emerald,coral,ghost}` — initial bioluminescent theme
+* `--no-rays` — disable subtle light rays descending from the surface
+* `--no-hud` — start in clean mode without the corner HUD
+* `--fps N` — target FPS (default `60`)
+* `--snapshot T` — render a single frame at timestamp `T` seconds and exit
 
-### Rodar no navegador / GitHub Pages
+### Run in the browser / GitHub Pages
 
-Abra `bioluminescent_jellyfish/index.html` diretamente no navegador (ou acesse `/bioluminescent_jellyfish/` no GitHub Pages).
+Open `bioluminescent_jellyfish/index.html` directly in your browser (or visit `/bioluminescent_jellyfish/` on GitHub Pages).
 
-Parâmetros aceitos na URL:
+Supported URL parameters:
 ```text
 bioluminescent_jellyfish/?theme=violet
 bioluminescent_jellyfish/?msg=DEEP-ABYSS|LIVING-LIGHT&theme=emerald&nohud=1
 ```
 
-### Controles interativos (terminal e navegador)
+### Interactive controls (terminal & browser)
 
-| Tecla / Ação | Efeito |
+| Key / Action | Effect |
 | --- | --- |
-| `Espaço` *(ou clique/toque no HTML)* | Dispara pulso intenso de bioluminescência + impulso de nado + nuvem de faíscas 3D |
-| `c` | Troca o tema de cor com transição suave (`abyss`, `violet`, `emerald`, `coral`, `ghost`) |
-| `←` / `→` ou `a` / `d` *(ou arrastar no HTML)* | Gira a água-viva em 3D (360° contínuo) |
-| `o` / `0` | Centraliza a câmera / pausa ou retoma a órbita |
-| `h` | Oculta ou exibe o HUD (modo limpo) |
-| `r` | Reinicia a animação do zero |
-| `q` / `Esc` *(no terminal)* | Sai |
+| `Space` *(or click/tap in HTML)* | Trigger a strong bioluminescent pulse + swim surge + 3D spark cloud |
+| `c` | Cycle color theme with smooth crossfade (`abyss`, `violet`, `emerald`, `coral`, `ghost`) |
+| `←` / `→` or `a` / `d` *(or drag in HTML)* | Orbit around the jellyfish in 3D (continuous 360°) |
+| `o` / `0` | Recenter camera / toggle auto-orbit |
+| `h` | Toggle HUD (clean mode) |
+| `r` | Replay the animation from the start |
+| `q` / `Esc` *(terminal)* | Quit |
 
 ---
 
 ## 🪐 Saturn Cosmos (`saturn_cosmos/`)
 
-Saturno esculpido em 3D real com achatamento polar, faixas atmosféricas em rotação e anéis concêntricos inclinados (anéis C, B, **Divisão de Cassini** e anel A) renderizados com z-buffer analítico — com a parte frontal cruzando na frente do planeta, a parte traseira passando por trás, sombras reais projetadas entre planeta e anéis, 3 luas orbitando com eclipses (Titã, Encélado com rastro gelado e Reia), poeira cintilante em rotação kepleriana, faixa diagonal da Via Láctea, estrelas com paralaxe 3D e chuvas de meteoros.
+Saturn sculpted in true 3D as an oblate gas giant with rotating atmospheric bands and concentric tilted rings (C ring, B ring, **Cassini Division**, and A ring) rendered with an analytical z-buffer — with front rings crossing in front of the planet, back rings sweeping behind it, realistic planet-on-ring and ring-on-planet shadows, 3 orbiting moons with planetary eclipses (Titan, Enceladus with an icy trail, and Rhea), Keplerian sparkling ice dust, a diagonal Milky Way dust band, 3D parallax stars, and meteor showers.
 
-### Rodar no terminal
+### Run in the terminal
 
 **Linux / macOS:**
 ```bash
@@ -197,31 +197,31 @@ python saturn_cosmos\saturn_cosmos.py
 python saturn_cosmos\saturn_cosmos.py --theme ice
 ```
 
-#### Opções CLI
-* `--msg "TEXTO"` — legenda personalizada (use `|` para alternar várias frases)
-* `--theme {gold,ice,nebula,crimson,eclipse}` — tema cósmico inicial *(inclui o modo `eclipse` com silhueta escura e coroa luminosa esmeralda/prata)*
-* `--no-hud` — inicia no modo limpo sem HUD
-* `--fps N` — FPS alvo (padrão `60`)
-* `--snapshot T` — renderiza um único frame no segundo `T` e sai
+#### CLI Options
+* `--msg "TEXT"` — custom caption (use `|` to cycle through multiple phrases)
+* `--theme {gold,ice,nebula,crimson,eclipse}` — initial cosmic theme *(includes `eclipse` mode with a dark silhouette and glowing emerald/silver corona rim)*
+* `--no-hud` — start in clean mode without the corner HUD
+* `--fps N` — target FPS (default `60`)
+* `--snapshot T` — render a single frame at timestamp `T` seconds and exit
 
-### Rodar no navegador / GitHub Pages
+### Run in the browser / GitHub Pages
 
-Abra `saturn_cosmos/index.html` diretamente no navegador (ou acesse `/saturn_cosmos/` no GitHub Pages).
+Open `saturn_cosmos/index.html` directly in your browser (or visit `/saturn_cosmos/` on GitHub Pages).
 
-Parâmetros aceitos na URL:
+Supported URL parameters:
 ```text
 saturn_cosmos/?theme=eclipse
 saturn_cosmos/?msg=SATURN-COSMOS|ADRIFT-IN-STARS&theme=nebula&nohud=1
 ```
 
-### Controles interativos (terminal e navegador)
+### Interactive controls (terminal & browser)
 
-| Tecla / Ação | Efeito |
+| Key / Action | Effect |
 | --- | --- |
-| `Espaço` *(ou clique/toque no HTML)* | Dispara chuva de meteoros + onda luminosa cintilante percorrendo os anéis |
-| `c` | Troca o tema cósmico com transição suave (`gold`, `ice`, `nebula`, `crimson`, `eclipse`) |
-| `←` / `→` ou `a` / `d` *(ou arrastar no HTML)* | Gira a câmera ao redor de Saturno em 3D (360° contínuo) |
-| `o` / `0` | Centraliza a câmera / pausa ou retoma a órbita |
-| `h` | Oculta ou exibe o HUD (modo limpo) |
-| `r` | Reinicia a animação do zero |
-| `q` / `Esc` *(no terminal)* | Sai |
+| `Space` *(or click/tap in HTML)* | Trigger a meteor shower + shimmering light wave expanding across the rings |
+| `c` | Cycle cosmic theme with smooth crossfade (`gold`, `ice`, `nebula`, `crimson`, `eclipse`) |
+| `←` / `→` or `a` / `d` *(or drag in HTML)* | Orbit the camera around Saturn in 3D (continuous 360°) |
+| `o` / `0` | Recenter camera / toggle auto-orbit |
+| `h` | Toggle HUD (clean mode) |
+| `r` | Replay the animation from the start |
+| `q` / `Esc` *(terminal)* | Quit |
