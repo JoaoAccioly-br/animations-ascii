@@ -12,8 +12,11 @@ animations_ascii/
 ├── sakura_moonlight/
 │   ├── sakura_moonlight.py           # Versão terminal (Python 3, zero dependências)
 │   └── index.html                    # Versão navegador (60 FPS, teclado + toque/mouse)
-└── bioluminescent_jellyfish/
-    ├── bioluminescent_jellyfish.py   # Versão terminal (Python 3, zero dependências)
+├── bioluminescent_jellyfish/
+│   ├── bioluminescent_jellyfish.py   # Versão terminal (Python 3, zero dependências)
+│   └── index.html                    # Versão navegador (60 FPS, teclado + toque/mouse)
+└── saturn_cosmos/
+    ├── saturn_cosmos.py              # Versão terminal (Python 3, zero dependências)
     └── index.html                    # Versão navegador (60 FPS, teclado + toque/mouse)
 ```
 
@@ -168,6 +171,56 @@ bioluminescent_jellyfish/?msg=DEEP-ABYSS|LIVING-LIGHT&theme=emerald&nohud=1
 | `Espaço` *(ou clique/toque no HTML)* | Dispara pulso intenso de bioluminescência + impulso de nado + nuvem de faíscas 3D |
 | `c` | Troca o tema de cor com transição suave (`abyss`, `violet`, `emerald`, `coral`, `ghost`) |
 | `←` / `→` ou `a` / `d` *(ou arrastar no HTML)* | Gira a água-viva em 3D (360° contínuo) |
+| `o` / `0` | Centraliza a câmera / pausa ou retoma a órbita |
+| `h` | Oculta ou exibe o HUD (modo limpo) |
+| `r` | Reinicia a animação do zero |
+| `q` / `Esc` *(no terminal)* | Sai |
+
+---
+
+## 🪐 Saturn Cosmos (`saturn_cosmos/`)
+
+Saturno esculpido em 3D real com achatamento polar, faixas atmosféricas em rotação e anéis concêntricos inclinados (anéis C, B, **Divisão de Cassini** e anel A) renderizados com z-buffer analítico — com a parte frontal cruzando na frente do planeta, a parte traseira passando por trás, sombras reais projetadas entre planeta e anéis, 3 luas orbitando com eclipses (Titã, Encélado com rastro gelado e Reia), poeira cintilante em rotação kepleriana, faixa diagonal da Via Láctea, estrelas com paralaxe 3D e chuvas de meteoros.
+
+### Rodar no terminal
+
+**Linux / macOS:**
+```bash
+python3 saturn_cosmos/saturn_cosmos.py
+python3 saturn_cosmos/saturn_cosmos.py --theme eclipse
+python3 saturn_cosmos/saturn_cosmos.py --msg "S A T U R N   C O S M O S|A D R I F T   I N   S T A R S" --no-hud
+```
+
+**Windows (PowerShell / CMD):**
+```powershell
+python saturn_cosmos\saturn_cosmos.py
+python saturn_cosmos\saturn_cosmos.py --theme ice
+```
+
+#### Opções CLI
+* `--msg "TEXTO"` — legenda personalizada (use `|` para alternar várias frases)
+* `--theme {gold,ice,nebula,crimson,eclipse}` — tema cósmico inicial *(inclui o modo `eclipse` com silhueta escura e coroa luminosa esmeralda/prata)*
+* `--no-hud` — inicia no modo limpo sem HUD
+* `--fps N` — FPS alvo (padrão `60`)
+* `--snapshot T` — renderiza um único frame no segundo `T` e sai
+
+### Rodar no navegador / GitHub Pages
+
+Abra `saturn_cosmos/index.html` diretamente no navegador (ou acesse `/saturn_cosmos/` no GitHub Pages).
+
+Parâmetros aceitos na URL:
+```text
+saturn_cosmos/?theme=eclipse
+saturn_cosmos/?msg=SATURN-COSMOS|ADRIFT-IN-STARS&theme=nebula&nohud=1
+```
+
+### Controles interativos (terminal e navegador)
+
+| Tecla / Ação | Efeito |
+| --- | --- |
+| `Espaço` *(ou clique/toque no HTML)* | Dispara chuva de meteoros + onda luminosa cintilante percorrendo os anéis |
+| `c` | Troca o tema cósmico com transição suave (`gold`, `ice`, `nebula`, `crimson`, `eclipse`) |
+| `←` / `→` ou `a` / `d` *(ou arrastar no HTML)* | Gira a câmera ao redor de Saturno em 3D (360° contínuo) |
 | `o` / `0` | Centraliza a câmera / pausa ou retoma a órbita |
 | `h` | Oculta ou exibe o HUD (modo limpo) |
 | `r` | Reinicia a animação do zero |

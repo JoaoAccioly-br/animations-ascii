@@ -1,0 +1,1363 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Saturn Cosmos — 3D ASCII Space</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000000;
+      overflow: hidden;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+      font-family: "JetBrains Mono", "Cascadia Code", "Fira Code", "Consolas", "DejaVu Sans Mono", "Courier New", monospace;
+    }
+    #stage {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: grab;
+    }
+    #stage.dragging {
+      cursor: grabbing;
+    }
+    #controls {
+      position: fixed;
+      right: 14px;
+      bottom: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 10px;
+      z-index: 10;
+      transition: opacity 0.25s ease;
+    }
+    #controls.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    #controls button {
+      background: transparent;
+      border: none;
+      color: rgb(112, 110, 128);
+      font-family: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      padding: 2px 4px;
+      transition: color 0.15s ease;
+    }
+    #controls button:hover,
+    #controls button:focus-visible {
+      color: rgb(246, 204, 132);
+      outline: none;
+    }
+    #restore-hud {
+      position: fixed;
+      right: 12px;
+      bottom: 8px;
+      background: transparent;
+      border: none;
+      color: rgba(138, 136, 154, 0.28);
+      font-family: inherit;
+      font-size: 11px;
+      cursor: pointer;
+      padding: 4px 6px;
+      z-index: 10;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease, color 0.15s ease;
+    }
+    #restore-hud.visible {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    #restore-hud:hover {
+      color: rgb(246, 204, 132);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stage"></canvas>
+
+  <div id="controls" aria-label="Controles da animação">
+    <button type="button" data-action="meteors">[space] meteors</button>
+    <button type="button" data-action="theme">[c] theme</button>
+    <button type="button" data-action="orbit">[o] orbit</button>
+    <button type="button" data-action="hud">[h] hud</button>
+    <button type="button" data-action="replay">[r] replay</button>
+  </div>
+  <button id="restore-hud" type="button" title="Mostrar HUD (h)">[h]</button>
+
+  <script>
+  (() => {
+    "use strict";
+
+    // -----------------------------------------------------------------------
+    // URL Parameters (?msg=SATURN-COSMOS|ADRIFT-IN-STARS&theme=eclipse&nohud=1)
+    // -----------------------------------------------------------------------
+    const params = new URLSearchParams(window.location.search);
+    const paramMsg = params.get("msg");
+
+    function formatCaptionPhrase(raw) {
+      const normalized = raw.replace(/[-_]+/g, " ").trim();
+      if (!normalized) return "";
+      const words = normalized.split(/\s+/);
+      const alreadySpaced = words.every((w) => Array.from(w).length <= 1);
+      if (alreadySpaced) return normalized;
+      return words.map((w) => Array.from(w).join(" ")).join("   ");
+    }
+
+    const paramTheme = (params.get("theme") || "gold").toLowerCase();
+    const paramNoHud =
+      ["1", "true", "yes"].includes((params.get("nohud") || "").toLowerCase()) ||
+      ["0", "false", "no"].includes((params.get("hud") || "").toLowerCase());
+
+    const DEFAULT_MESSAGE = "S A T U R N   C O S M O S";
+    const INITIAL_MESSAGE = paramMsg !== null
+      ? paramMsg.split("|").map(formatCaptionPhrase).filter(Boolean).join("|")
+      : DEFAULT_MESSAGE;
+
+    // -----------------------------------------------------------------------
+    // Math & Color Utilities
+    // -----------------------------------------------------------------------
+    const TAU = Math.PI * 2;
+    const PLANET_RAMP = " .·,:;~=+*oO0#%@";
+    const RING_RAMP = " .·:-~=+*x#@";
+
+    const clamp = (v, lo = 0.0, hi = 1.0) => (v < lo ? lo : v > hi ? hi : v);
+    const smoothstep = (t) => {
+      const x = clamp(t);
+      return x * x * (3.0 - 2.0 * x);
+    };
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const posMod = (x, m) => ((x % m) + m) % m;
+
+    const lerpRgb = (c1, c2, t) => {
+      const k = clamp(t);
+      return [
+        (c1[0] + (c2[0] - c1[0]) * k) | 0,
+        (c1[1] + (c2[1] - c1[1]) * k) | 0,
+        (c1[2] + (c2[2] - c1[2]) * k) | 0,
+      ];
+    };
+
+    const scaleRgb = (c, f) => {
+      const k = f < 0 ? 0 : f;
+      return [
+        Math.min(255, (c[0] * k) | 0),
+        Math.min(255, (c[1] * k) | 0),
+        Math.min(255, (c[2] * k) | 0),
+      ];
+    };
+
+    // Deterministic PRNG (Mulberry32) so the cosmos is consistent & crisp
+    function createRng(seed) {
+      let a = seed >>> 0;
+      const rand = () => {
+        a = (a + 0x6D2B79F5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      return {
+        random: rand,
+        uniform: (lo, hi) => lo + (hi - lo) * rand(),
+        choice: (arr) => arr[(rand() * arr.length) | 0],
+      };
+    }
+
+    // -----------------------------------------------------------------------
+    // 5 Cosmic Color Themes (Full Atmospheric & Lighting Crossfade)
+    // -----------------------------------------------------------------------
+    const THEME_ORDER = ["gold", "ice", "nebula", "crimson", "eclipse"];
+    const THEMES = {
+      gold: {
+        planetDark: [56, 38, 22],
+        planetBandA: [196, 154, 96],
+        planetBandB: [236, 206, 146],
+        planetHi: [255, 246, 214],
+        rimCol: [255, 232, 176],
+        rimStrength: 0.22,
+        eclipseDarken: 0.0,
+        ringDark: [78, 62, 46],
+        ringMid: [198, 174, 134],
+        ringHi: [252, 238, 204],
+        ringSpark: [255, 252, 236],
+        moonTitan: [244, 186, 102],
+        moonEnceladus: [226, 242, 255],
+        moonRhea: [204, 198, 188],
+        nebulaCol: [54, 46, 74],
+        meteorCol: [255, 238, 196],
+        hudAccent: [246, 204, 132],
+      },
+      ice: {
+        planetDark: [18, 42, 86],
+        planetBandA: [68, 152, 224],
+        planetBandB: [132, 212, 252],
+        planetHi: [232, 250, 255],
+        rimCol: [172, 238, 255],
+        rimStrength: 0.30,
+        eclipseDarken: 0.0,
+        ringDark: [38, 72, 114],
+        ringMid: [128, 204, 244],
+        ringHi: [226, 248, 255],
+        ringSpark: [255, 255, 255],
+        moonTitan: [164, 216, 255],
+        moonEnceladus: [240, 252, 255],
+        moonRhea: [186, 212, 238],
+        nebulaCol: [26, 56, 98],
+        meteorCol: [188, 242, 255],
+        hudAccent: [126, 216, 255],
+      },
+      nebula: {
+        planetDark: [52, 18, 78],
+        planetBandA: [162, 74, 214],
+        planetBandB: [232, 124, 226],
+        planetHi: [255, 216, 252],
+        rimCol: [246, 162, 255],
+        rimStrength: 0.32,
+        eclipseDarken: 0.0,
+        ringDark: [76, 36, 106],
+        ringMid: [194, 118, 234],
+        ringHi: [252, 208, 255],
+        ringSpark: [255, 242, 255],
+        moonTitan: [244, 154, 216],
+        moonEnceladus: [214, 216, 255],
+        moonRhea: [204, 178, 234],
+        nebulaCol: [72, 32, 96],
+        meteorCol: [248, 184, 255],
+        hudAccent: [226, 134, 248],
+      },
+      crimson: {
+        planetDark: [64, 14, 18],
+        planetBandA: [198, 56, 48],
+        planetBandB: [246, 126, 74],
+        planetHi: [255, 224, 172],
+        rimCol: [255, 174, 112],
+        rimStrength: 0.28,
+        eclipseDarken: 0.0,
+        ringDark: [86, 34, 28],
+        ringMid: [218, 112, 72],
+        ringHi: [255, 212, 154],
+        ringSpark: [255, 244, 216],
+        moonTitan: [255, 168, 96],
+        moonEnceladus: [255, 226, 206],
+        moonRhea: [218, 162, 148],
+        nebulaCol: [74, 26, 34],
+        meteorCol: [255, 204, 152],
+        hudAccent: [252, 126, 86],
+      },
+      eclipse: {
+        planetDark: [8, 16, 18],
+        planetBandA: [18, 38, 40],
+        planetBandB: [28, 62, 62],
+        planetHi: [152, 255, 224],
+        rimCol: [118, 255, 208],
+        rimStrength: 1.18,
+        eclipseDarken: 0.72,
+        ringDark: [22, 56, 54],
+        ringMid: [118, 212, 192],
+        ringHi: [228, 255, 246],
+        ringSpark: [246, 255, 252],
+        moonTitan: [148, 244, 212],
+        moonEnceladus: [234, 252, 248],
+        moonRhea: [166, 208, 202],
+        nebulaCol: [20, 56, 54],
+        meteorCol: [176, 255, 228],
+        hudAccent: [116, 248, 204],
+      },
+    };
+
+    function lerpTheme(a, b, t) {
+      if (t >= 0.999) return b;
+      if (t <= 0.001) return a;
+      return {
+        planetDark: lerpRgb(a.planetDark, b.planetDark, t),
+        planetBandA: lerpRgb(a.planetBandA, b.planetBandA, t),
+        planetBandB: lerpRgb(a.planetBandB, b.planetBandB, t),
+        planetHi: lerpRgb(a.planetHi, b.planetHi, t),
+        rimCol: lerpRgb(a.rimCol, b.rimCol, t),
+        rimStrength: lerp(a.rimStrength, b.rimStrength, t),
+        eclipseDarken: lerp(a.eclipseDarken, b.eclipseDarken, t),
+        ringDark: lerpRgb(a.ringDark, b.ringDark, t),
+        ringMid: lerpRgb(a.ringMid, b.ringMid, t),
+        ringHi: lerpRgb(a.ringHi, b.ringHi, t),
+        ringSpark: lerpRgb(a.ringSpark, b.ringSpark, t),
+        moonTitan: lerpRgb(a.moonTitan, b.moonTitan, t),
+        moonEnceladus: lerpRgb(a.moonEnceladus, b.moonEnceladus, t),
+        moonRhea: lerpRgb(a.moonRhea, b.moonRhea, t),
+        nebulaCol: lerpRgb(a.nebulaCol, b.nebulaCol, t),
+        meteorCol: lerpRgb(a.meteorCol, b.meteorCol, t),
+        hudAccent: lerpRgb(a.hudAccent, b.hudAccent, t),
+      };
+    }
+
+    // -----------------------------------------------------------------------
+    // 3D Geometry Constants & Saturn Axial Basis
+    // -----------------------------------------------------------------------
+    const PERSP_K = 0.082;
+    const CAM_DIST = 1.0 / PERSP_K;
+
+    const SATURN_R = 0.54;
+    const SATURN_OBLATE = 0.90;
+    const RING_C_IN = 0.69;
+    const RING_B_IN = 0.84;
+    const CASSINI_IN = 1.15;
+    const CASSINI_OUT = 1.24;
+    const RING_A_OUT = 1.54;
+
+    const _LX = -0.58, _LY = 0.42, _LZ = 0.70;
+    const _LLEN = Math.hypot(_LX, _LY, _LZ);
+    const SUN_WORLD = [_LX / _LLEN, _LY / _LLEN, _LZ / _LLEN];
+
+    const ROLL_RAD = (-22.0 * Math.PI) / 180.0;
+    const TILT_RAD = (24.0 * Math.PI) / 180.0;
+    const _CR = Math.cos(ROLL_RAD), _SR = Math.sin(ROLL_RAD);
+    const _CT = Math.cos(TILT_RAD), _ST = Math.sin(TILT_RAD);
+    const SATURN_MAT = [
+      [_CR, -_SR * _CT,  _SR * _ST],
+      [_SR,  _CR * _CT, -_CR * _ST],
+      [0.0,  _ST,        _CT],
+    ];
+
+    function saturnToWorld(lx, ly, lz) {
+      const r0 = SATURN_MAT[0], r1 = SATURN_MAT[1], r2 = SATURN_MAT[2];
+      return [
+        r0[0] * lx + r0[1] * ly + r0[2] * lz,
+        r1[0] * lx + r1[1] * ly + r1[2] * lz,
+        r2[0] * lx + r2[1] * ly + r2[2] * lz,
+      ];
+    }
+
+    function worldToSaturn(wx, wy, wz) {
+      const r0 = SATURN_MAT[0], r1 = SATURN_MAT[1], r2 = SATURN_MAT[2];
+      return [
+        r0[0] * wx + r1[0] * wy + r2[0] * wz,
+        r0[1] * wx + r1[1] * wy + r2[1] * wz,
+        r0[2] * wx + r1[2] * wy + r2[2] * wz,
+      ];
+    }
+
+    const SUN_LOCAL = worldToSaturn(SUN_WORLD[0], SUN_WORLD[1], SUN_WORLD[2]);
+
+    function pointInSaturnShadow(px, py, pz) {
+      const sx = SUN_LOCAL[0], sy = SUN_LOCAL[1], sz = SUN_LOCAL[2];
+      const invOb = 1.0 / SATURN_OBLATE;
+      const ox = px, oy = py * invOb, oz = pz;
+      const dx = sx, dy = sy * invOb, dz = sz;
+      const a = dx * dx + dy * dy + dz * dz;
+      const b = 2.0 * (ox * dx + oy * dy + oz * dz);
+      if (b >= 0.0) return 0.0;
+      const tClosest = -b / (2.0 * a);
+      const cx = ox + dx * tClosest;
+      const cy = oy + dy * tClosest;
+      const cz = oz + dz * tClosest;
+      const dist = Math.sqrt(cx * cx + cy * cy + cz * cz);
+      return 1.0 - smoothstep((dist - SATURN_R * 0.94) / (SATURN_R * 0.12));
+    }
+
+    function ringDensityAt(r) {
+      if (r < RING_C_IN || r > RING_A_OUT) return 0.0;
+      if (r >= CASSINI_IN && r <= CASSINI_OUT) return 0.0;
+      const ringlets = 0.86 + 0.14 * Math.sin(r * 74.0) * Math.cos(r * 29.0);
+      if (r < RING_B_IN) {
+        const u = (r - RING_C_IN) / (RING_B_IN - RING_C_IN);
+        return clamp((0.24 + 0.28 * u) * ringlets, 0.0, 0.56);
+      } else if (r < CASSINI_IN) {
+        const u = (r - RING_B_IN) / (CASSINI_IN - RING_B_IN);
+        const profile = 0.72 + 0.28 * Math.sin(u * Math.PI);
+        return clamp(profile * ringlets, 0.45, 1.0);
+      } else {
+        const u = (r - CASSINI_OUT) / (RING_A_OUT - CASSINI_OUT);
+        const de = (r - 1.445) / 0.015;
+        const encke = 1.0 - 0.68 * Math.exp(-de * de);
+        const edge = smoothstep(u / 0.08) * smoothstep((1.0 - u) / 0.10);
+        return clamp((0.62 + 0.22 * (1.0 - u)) * encke * edge * ringlets, 0.0, 0.92);
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Orbiting Moons (Titan, Enceladus, Rhea) with Planetary Eclipses
+    // -----------------------------------------------------------------------
+    class Moons {
+      constructor() {
+        this.specs = [
+          ["titan", 1.76, 0.14, 0.42, 0.6, 2],
+          ["enceladus", 1.38, -0.10, 0.74, 2.7, 1],
+          ["rhea", 1.98, 0.24, -0.32, 4.5, 0],
+        ];
+      }
+
+      activeMoons(t, theme) {
+        const fade = smoothstep((t - 1.6) / 1.4);
+        if (fade <= 0.03) return [];
+        const out = [];
+        for (const [name, rad, incl, spd, ph0, sizeType] of this.specs) {
+          const ang = ph0 + t * spd;
+          const ci = Math.cos(incl), si = Math.sin(incl);
+          const posAt = (a) => {
+            const lx = Math.cos(a) * rad;
+            const lzFlat = Math.sin(a) * rad;
+            return [lx, lzFlat * si, lzFlat * ci];
+          };
+          const [lx, ly, lz] = posAt(ang);
+          const sh = pointInSaturnShadow(lx, ly, lz);
+          const lit = lerp(1.0, 0.18, sh) * fade;
+          const baseCol = name === "titan" ? theme.moonTitan
+            : name === "enceladus" ? theme.moonEnceladus : theme.moonRhea;
+          const [wx, wy, wz] = saturnToWorld(lx, ly, lz);
+
+          const trail = [];
+          if (name === "enceladus") {
+            const sgn = spd > 0 ? 1.0 : -1.0;
+            for (let k = 1; k <= 3; k++) {
+              const [tlx, tly, tlz] = posAt(ang - k * 0.11 * sgn);
+              const [twx, twy, twz] = saturnToWorld(tlx, tly, tlz);
+              trail.push([twx, twy, twz, (1.0 - k * 0.28) * lit]);
+            }
+          }
+          out.push([wx, wy, wz, sizeType, lit, scaleRgb(baseCol, lit), trail]);
+        }
+        return out;
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Sparkling Ice-Crystal Ring Dust (Keplerian Rotation)
+    // -----------------------------------------------------------------------
+    class RingSparkles {
+      constructor(rng) {
+        this.motes = [];
+        for (let i = 0; i < 34; i++) {
+          const r = rng.random() < 0.62
+            ? rng.uniform(RING_B_IN + 0.02, CASSINI_IN - 0.02)
+            : rng.uniform(CASSINI_OUT + 0.02, RING_A_OUT - 0.03);
+          const ang0 = rng.uniform(0.0, TAU);
+          const spd = 0.72 / Math.pow(r, 1.5);
+          const twPh = rng.uniform(0.0, TAU);
+          const twSpd = rng.uniform(2.8, 5.8);
+          this.motes.push([r, ang0, spd, twPh, twSpd]);
+        }
+      }
+
+      activeSparkles(t, ringRevealR, ringWaveR, theme) {
+        const out = [];
+        for (let i = 0; i < this.motes.length; i++) {
+          const [r, ang0, spd, twPh, twSpd] = this.motes[i];
+          if (r > ringRevealR) continue;
+          const ang = ang0 + t * spd;
+          const lx = Math.cos(ang) * r;
+          const lz = Math.sin(ang) * r;
+          const sh = pointInSaturnShadow(lx, 0.0, lz);
+          if (sh > 0.65) continue;
+
+          let waveBoost = 0.0;
+          if (ringWaveR > 0.0) {
+            const dw = (r - ringWaveR) / 0.10;
+            waveBoost = Math.exp(-dw * dw);
+          }
+          const tw = Math.pow(0.5 + 0.5 * Math.sin(t * twSpd + twPh), 3.2) + 0.95 * waveBoost;
+          if (tw < 0.52) continue;
+          const [wx, wy, wz] = saturnToWorld(lx, 0.0, lz);
+          const ch = tw > 0.92 ? "*" : (tw > 0.72 ? "+" : "·");
+          const col = scaleRgb(theme.ringSpark, clamp(tw * (1.0 - 0.75 * sh), 0.0, 1.0));
+          out.push([wx, wy, wz, ch, col]);
+        }
+        return out;
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Deep-Space Parallax Starfield, Galactic Dust, Comets & Meteor Showers
+    // -----------------------------------------------------------------------
+    class CosmosBackground {
+      constructor(rng) {
+        this.stars = [];
+        const tints = [
+          [215, 224, 248],
+          [252, 236, 214],
+          [204, 218, 255],
+          [244, 214, 246],
+        ];
+        const chBack = [".", ".", ".", "·", "'", "+"];
+        const chFront = ["·", "+", "*"];
+        for (let i = 0; i < 150; i++) {
+          const layer = i < 70 ? 0 : (i < 120 ? 1 : 2);
+          const nx = rng.random();
+          const ny = rng.random();
+          const ph = rng.uniform(0.0, TAU);
+          const spd = rng.uniform(0.6, 2.3);
+          const ch = layer < 2 ? rng.choice(chBack) : rng.choice(chFront);
+          const tint = rng.choice(tints);
+          const par = layer === 0 ? 0.04 : (layer === 1 ? 0.09 : 0.16);
+          this.stars.push([nx, ny, ph, spd, ch, tint, par]);
+        }
+
+        this.beacons = [
+          [0.09, 0.15, 0.3, 0.88, 3],
+          [0.89, 0.18, 1.9, 0.94, 3],
+          [0.14, 0.78, 3.1, 0.85, 3],
+          [0.86, 0.76, 4.4, 0.92, 3],
+          [0.24, 0.24, 2.2, 1.04, 2],
+          [0.76, 0.28, 5.0, 0.96, 2],
+        ];
+
+        this.cometPresets = [
+          [0.08, 0.14,  0.42, 0.18],
+          [0.90, 0.12, -0.44, 0.20],
+          [0.18, 0.08,  0.38, 0.24],
+          [0.82, 0.22, -0.40, 0.16],
+        ];
+        this.cometStart = 5.4;
+        this.cometPeriod = 10.6;
+        this.cometDur = 1.25;
+
+        this.showerSeeds = [];
+        for (let i = 0; i < 11; i++) {
+          this.showerSeeds.push([
+            rng.uniform(0.05, 0.95),
+            rng.uniform(0.03, 0.42),
+            rng.uniform(0.26, 0.46),
+            rng.uniform(0.14, 0.28),
+            rng.uniform(0.0, 0.85),
+            rng.uniform(0.72, 1.15),
+          ]);
+        }
+      }
+
+      _drawStreak(sx, sy, dx, dy, p, tint, w, h, chars, colors, zbuf, tailLen = 14) {
+        const env = smoothstep(p / 0.15) * (1.0 - smoothstep((p - 0.65) / 0.35));
+        if (env <= 0.04) return;
+        const prog = 1.0 - (1.0 - p) * (1.0 - p) * 0.30 - (1.0 - p) * 0.70;
+        const hx = (sx + dx * prog) * w;
+        const hy = (sy + dy * prog) * h;
+        const vx = dx * w, vy = dy * h;
+        const vlen = Math.hypot(vx, vy) + 1e-6;
+        const ux = vx / vlen, uy = vy / vlen;
+        const diagCh = dx > 0 ? "\\" : "/";
+
+        for (let step = 0; step < tailLen; step++) {
+          const frac = 1.0 - step / tailLen;
+          const bright = Math.pow(Math.max(0.0, frac), 1.45) * env;
+          if (bright < 0.08) continue;
+          const cx = Math.round(hx - ux * step * 0.92);
+          const cy = Math.round(hy - uy * step * 0.48);
+          if (cx >= 0 && cx < w && cy >= 0 && cy < h) {
+            const cell = cy * w + cx;
+            if (zbuf[cell] > -8.6) continue;
+            let ch, col;
+            if (step === 0) {
+              ch = "*";
+              col = scaleRgb([255, 254, 255], Math.min(1.0, bright * 1.2));
+            } else if (step <= 2) {
+              ch = step === 1 ? "+" : diagCh;
+              col = scaleRgb(tint, Math.min(1.0, bright * 1.0));
+            } else if (step <= 7) {
+              ch = Math.abs(uy) > 0.24 ? diagCh : "-";
+              col = scaleRgb(tint, bright * 0.80);
+            } else {
+              ch = step <= 10 ? ":" : ".";
+              col = scaleRgb(tint, bright * 0.56);
+            }
+            chars[cell] = ch;
+            colors[cell] = col;
+            zbuf[cell] = -8.9;
+          }
+        }
+      }
+
+      draw(t, w, h, camYaw, theme, manualShowers, chars, colors, zbuf) {
+        const fadeIn = smoothstep(t / 1.4);
+        let activeMeteors = 0;
+
+        // 1. Subtle diagonal Milky Way cosmic dust band
+        if (fadeIn > 0.05) {
+          const dustShift = -camYaw * 0.05;
+          const invW = 1.0 / Math.max(1, w);
+          const invH = 1.0 / Math.max(1, h);
+          for (let r = 0; r < h; r++) {
+            const yn = r * invH;
+            const rowStart = r * w;
+            const bandCenter = posMod(0.18 + (1.0 - yn) * 0.68 + dustShift, 1.0);
+            for (let c = 0; c < w; c++) {
+              let hv = (Math.imul(c, 374761393) + Math.imul(r, 668265263)) >>> 0;
+              hv = Math.imul((hv ^ (hv >>> 13)) >>> 0, 1274126177) >>> 0;
+              if ((hv >>> 27) > 3) continue;
+              const idx = rowStart + c;
+              if (zbuf[idx] > -9.6) continue;
+              const xn = c * invW;
+              const dist = Math.abs(xn - bandCenter);
+              if (dist > 0.20) continue;
+              const wisp = 0.5 + 0.5 * Math.sin(xn * 18.0 + yn * 11.0);
+              const strength = Math.pow(Math.max(0.0, 1.0 - dist / 0.20), 1.8) * wisp * fadeIn;
+              if (strength < 0.14) continue;
+              chars[idx] = strength > 0.62 ? ":" : (strength > 0.36 ? "·" : ".");
+              colors[idx] = scaleRgb(theme.nebulaCol, strength * 0.92);
+              zbuf[idx] = -9.8;
+            }
+          }
+        }
+
+        // 2. Multi-layer parallax starfield
+        for (let i = 0; i < this.stars.length; i++) {
+          const [nx, ny, ph, spd, ch, tint, par] = this.stars[i];
+          const col = (posMod(nx - camYaw * par, 1.0) * w) | 0;
+          const row = (ny * h) | 0;
+          if (col >= 0 && col < w && row >= 0 && row < h) {
+            const idx = row * w + col;
+            if (zbuf[idx] > -9.2) continue;
+            const tw = (0.20 + 0.80 * (0.5 + 0.5 * Math.sin(t * spd + ph))) * fadeIn;
+            if (tw > 0.22) {
+              chars[idx] = ch;
+              colors[idx] = scaleRgb(tint, tw * 0.82);
+              zbuf[idx] = -9.5;
+            }
+          }
+        }
+
+        // 3. 4-point starburst beacons
+        for (let i = 0; i < this.beacons.length; i++) {
+          const [nx, ny, ph, spd, maxR] = this.beacons[i];
+          const pulse = 0.5 + 0.5 * Math.sin(t * spd + ph);
+          const intensity = (0.16 + 0.84 * (pulse * pulse)) * fadeIn;
+          if (intensity < 0.16) continue;
+          const cx = (posMod(nx - camYaw * 0.08, 1.0) * w) | 0;
+          const cy = (ny * h) | 0;
+          const rNow = Math.round(1 + (maxR - 1) * intensity);
+          if (cx >= 0 && cx < w && cy >= 0 && cy < h) {
+            const idx = cy * w + cx;
+            if (zbuf[idx] <= -9.1) {
+              chars[idx] = intensity > 0.48 ? "*" : "+";
+              colors[idx] = scaleRgb([248, 246, 255], Math.min(1.0, intensity * 1.05));
+              zbuf[idx] = -9.2;
+            }
+          }
+          for (let step = 1; step <= rNow; step++) {
+            const fall = (1.0 - step / (rNow + 0.9)) * intensity;
+            if (fall < 0.14) continue;
+            const rc = scaleRgb([212, 218, 238], fall * 0.78);
+            for (const sx of [-step * 2, step * 2]) {
+              const x = cx + sx;
+              if (x >= 0 && x < w && cy >= 0 && cy < h) {
+                const idx = cy * w + x;
+                if (zbuf[idx] <= -9.1) {
+                  chars[idx] = step < rNow ? "-" : ".";
+                  colors[idx] = rc;
+                  zbuf[idx] = -9.3;
+                }
+              }
+            }
+            for (const sy of [-step, step]) {
+              const y = cy + sy;
+              if (cx >= 0 && cx < w && y >= 0 && y < h) {
+                const idx = y * w + cx;
+                if (zbuf[idx] <= -9.1) {
+                  chars[idx] = step < rNow ? "|" : ".";
+                  colors[idx] = rc;
+                  zbuf[idx] = -9.3;
+                }
+              }
+            }
+          }
+        }
+
+        // 4. Periodic lone comet
+        if (t >= this.cometStart) {
+          const elapsed = t - this.cometStart;
+          const cIdx = Math.floor(elapsed / this.cometPeriod);
+          const localT = elapsed - cIdx * this.cometPeriod;
+          if (localT < this.cometDur) {
+            const [sx, sy, dx, dy] = this.cometPresets[cIdx % this.cometPresets.length];
+            this._drawStreak(sx, sy, dx, dy, localT / this.cometDur, theme.meteorCol, w, h, chars, colors, zbuf, 16);
+            activeMeteors++;
+          }
+        }
+
+        // 5. Interactive Spacebar / Click Meteor Shower
+        for (let shIdx = 0; shIdx < manualShowers.length; shIdx++) {
+          const [stT, sDir] = manualShowers[shIdx];
+          for (let k = 0; k < this.showerSeeds.length; k++) {
+            const [sx0, sy0, dxMag, dyMag, delay, dur] = this.showerSeeds[k];
+            const age = (t - stT) - delay;
+            if (age >= 0.0 && age < dur) {
+              const sx = posMod(sx0 + shIdx * 0.17, 0.92) + 0.04;
+              const dx = dxMag * sDir;
+              this._drawStreak(sx, sy0, dx, dyMag, age / dur, theme.meteorCol, w, h, chars, colors, zbuf, 13);
+              activeMeteors++;
+            }
+          }
+        }
+
+        return activeMeteors;
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Main Scene Renderer
+    // -----------------------------------------------------------------------
+    class SaturnCosmosScene {
+      constructor(message, themeName, showHud) {
+        this.messages = message.split("|").map((s) => s.trim()).filter(Boolean);
+        this.themeIdx = Math.max(0, THEME_ORDER.indexOf(themeName));
+        this._prevTheme = THEMES[THEME_ORDER[this.themeIdx]];
+        this._themeBlendStart = -10.0;
+        this._themeBlendDur = 0.65;
+
+        this.showHud = showHud;
+        this._hudAlpha = showHud ? 1.0 : 0.0;
+        this.autoOrbit = true;
+        this.userYawTarget = 0.0;
+        this.userYaw = 0.0;
+        this._lastT = null;
+        this.manualShowers = [];
+        this._showerCounter = 0;
+        this._statusText = "";
+        this._statusUntil = -1.0;
+
+        this.rng = createRng(2026);
+        this.moons = new Moons();
+        this.ringSparkles = new RingSparkles(this.rng);
+        this.cosmos = new CosmosBackground(this.rng);
+
+        this._bufSize = 0;
+        this._chars = [];
+        this._colors = [];
+        this._zbuf = new Float32Array(0);
+      }
+
+      get themeName() {
+        return THEME_ORDER[this.themeIdx];
+      }
+
+      _currentTheme(t) {
+        const target = THEMES[this.themeName];
+        const blend = smoothstep((t - this._themeBlendStart) / this._themeBlendDur);
+        return lerpTheme(this._prevTheme, target, blend);
+      }
+
+      _notify(text, t, dur = 2.0) {
+        this._statusText = text;
+        this._statusUntil = t + dur;
+      }
+
+      cycleTheme(t) {
+        this._prevTheme = this._currentTheme(t);
+        this.themeIdx = (this.themeIdx + 1) % THEME_ORDER.length;
+        this._themeBlendStart = t;
+        this._notify(`theme: ${this.themeName}`, t);
+      }
+
+      triggerMeteorShower(t) {
+        this._showerCounter += 1;
+        const sDir = (this._showerCounter % 2 === 1) ? 1.0 : -1.0;
+        this.manualShowers.push([t, sDir]);
+        this.manualShowers = this.manualShowers.filter(([st]) => (t - st) < 3.0);
+        this._notify("meteor shower *", t, 1.6);
+      }
+
+      nudgeYaw(delta, t) {
+        this.userYawTarget = clamp(this.userYawTarget + delta, -Math.PI, Math.PI);
+        const deg = Math.round((this.userYawTarget * 180) / Math.PI);
+        this._notify(`angle ${deg >= 0 ? "+" : ""}${deg} deg`, t, 1.4);
+      }
+
+      toggleOrbit(t) {
+        if (Math.abs(this.userYawTarget) > 0.05) {
+          this.userYawTarget = 0.0;
+          this.autoOrbit = true;
+          this._notify("camera recentered", t, 1.5);
+        } else {
+          this.autoOrbit = !this.autoOrbit;
+          this._notify(this.autoOrbit ? "orbit on" : "orbit paused", t, 1.5);
+        }
+      }
+
+      toggleHud(t) {
+        this.showHud = !this.showHud;
+        if (this.showHud) this._notify("hud on", t, 1.2);
+        syncControlButtons();
+      }
+
+      resetState() {
+        this.manualShowers = [];
+        this._themeBlendStart = -10.0;
+        this._prevTheme = THEMES[this.themeName];
+        this._lastT = null;
+        this._statusUntil = -1.0;
+      }
+
+      _activeCaption(t) {
+        if (!this.messages.length || t < 3.4) return ["", 0.0, 0];
+        const elapsed = t - 3.4;
+        if (this.messages.length === 1) {
+          const msg = this.messages[0];
+          return [msg, smoothstep(elapsed / 1.5), ((msg.length * smoothstep(elapsed / 1.35)) | 0) + 1];
+        }
+        const msgPeriod = 6.2;
+        const idx = Math.floor(elapsed / msgPeriod) % this.messages.length;
+        const localT = elapsed - Math.floor(elapsed / msgPeriod) * msgPeriod;
+        const msg = this.messages[idx];
+        const vis = smoothstep(localT / 1.05) * (1.0 - smoothstep((localT - 5.05) / 0.90));
+        return [msg, vis, ((msg.length * smoothstep(localT / 1.25)) | 0) + 1];
+      }
+
+      renderToBuffer(t, width, height, cellAspect) {
+        const dt = (this._lastT === null || t < this._lastT) ? (1.0 / 60.0) : clamp(t - this._lastT, 0.001, 0.25);
+        this._lastT = t;
+
+        this.userYaw = lerp(this.userYaw, this.userYawTarget, 1.0 - Math.exp(-dt * 8.5));
+        this._hudAlpha = lerp(this._hudAlpha, this.showHud ? 1.0 : 0.0, 1.0 - Math.exp(-dt * 10.0));
+        if (this.manualShowers.length) {
+          this.manualShowers = this.manualShowers.filter(([st]) => (t - st) < 3.0);
+        }
+
+        const theme = this._currentTheme(t);
+        const size = width * height;
+        if (this._bufSize !== size) {
+          this._bufSize = size;
+          this._chars = new Array(size);
+          this._colors = new Array(size);
+          this._zbuf = new Float32Array(size);
+        }
+        const chars = this._chars;
+        const colors = this._colors;
+        const zbuf = this._zbuf;
+        for (let i = 0; i < size; i++) {
+          chars[i] = " ";
+          zbuf[i] = -1e9;
+        }
+
+        const scaleH = (height - 4) / (1.38 * (cellAspect / 0.50));
+        const scaleW = (width - 4) / 3.45;
+        const scale = Math.max(8.0, Math.min(scaleH, scaleW));
+        const scaleY = scale * cellAspect;
+        const cx = width * 0.50;
+        const cy = height * 0.49;
+
+        const orbitFade = this.autoOrbit ? smoothstep(t / 2.2) : 0.0;
+        const autoYaw = (0.26 * Math.sin(t * 0.22) + 0.06 * Math.sin(t * 0.51)) * orbitFade;
+        const camYaw = autoYaw + this.userYaw;
+        const camPitch = 0.08 * Math.sin(t * 0.19 + 0.6) * orbitFade;
+        const cyaw = Math.cos(camYaw), syaw = Math.sin(camYaw);
+        const cpitch = Math.cos(camPitch), spitch = Math.sin(camPitch);
+
+        const project = (wx, wy, wz) => {
+          const rx = wx * cyaw + wz * syaw;
+          const tz = -wx * syaw + wz * cyaw;
+          const ry = wy * cpitch - tz * spitch;
+          const rz = wy * spitch + tz * cpitch;
+          const rzC = rz < -2.2 ? -2.2 : (rz > 2.2 ? 2.2 : rz);
+          const persp = 1.0 / (1.0 - rzC * PERSP_K);
+          return [
+            (cx + rx * persp * scale + 0.5) | 0,
+            (cy - ry * persp * scaleY + 0.5) | 0,
+            rz,
+          ];
+        };
+
+        const camToWorldVec = (vx, vy, vz) => {
+          const y1 = vy * cpitch + vz * spitch;
+          const z1 = -vy * spitch + vz * cpitch;
+          const wx = vx * cyaw - z1 * syaw;
+          const wz = vx * syaw + z1 * cyaw;
+          return [wx, y1, wz];
+        };
+
+        const [owx, owy, owz] = camToWorldVec(0.0, 0.0, CAM_DIST);
+        const [osx, osy, osz] = worldToSaturn(owx, owy, owz);
+
+        const planetVis = smoothstep(t / 1.45);
+        const ringProg = smoothstep((t - 0.55) / 1.85);
+        const ringRevealR = lerp(RING_C_IN, RING_A_OUT + 0.02, ringProg);
+
+        let ringWaveR = -1.0;
+        let ringWaveAmp = 0.0;
+        if (this.manualShowers.length) {
+          const ltLatest = t - this.manualShowers[this.manualShowers.length - 1][0];
+          if (ltLatest >= 0.0 && ltLatest < 1.9) {
+            const wp = ltLatest / 1.9;
+            ringWaveR = lerp(RING_C_IN - 0.05, RING_A_OUT + 0.12, wp);
+            ringWaveAmp = smoothstep(wp / 0.12) * (1.0 - smoothstep((wp - 0.70) / 0.30));
+          }
+        }
+
+        // 1. Exact Analytical 3D Saturn Oblate Spheroid + Concentric Rings
+        const boundR = RING_A_OUT * 1.18;
+        const colMin = Math.max(0, ((cx - boundR * scale) | 0) - 2);
+        const colMax = Math.min(width - 1, ((cx + boundR * scale) | 0) + 2);
+        const rowMin = Math.max(0, ((cy - boundR * scaleY) | 0) - 2);
+        const rowMax = Math.min(height - 1, ((cy + boundR * scaleY) | 0) + 2);
+
+        const invOb = 1.0 / SATURN_OBLATE;
+        const invOb2 = invOb * invOb;
+        const r2Sat = SATURN_R * SATURN_R;
+        const cQuad = osx * osx + osy * osy * invOb2 + osz * osz - r2Sat;
+        const sxSun = SUN_LOCAL[0], sySun = SUN_LOCAL[1], szSun = SUN_LOCAL[2];
+        const pRampMax = PLANET_RAMP.length - 1;
+        const rRampMax = RING_RAMP.length - 1;
+        const spinPhase = t * 0.34;
+
+        const exW = camToWorldVec(1.0, 0.0, 0.0);
+        const eyW = camToWorldVec(0.0, 1.0, 0.0);
+        const ezW = camToWorldVec(0.0, 0.0, -CAM_DIST);
+        const exS = worldToSaturn(exW[0], exW[1], exW[2]);
+        const eyS = worldToSaturn(eyW[0], eyW[1], eyW[2]);
+        const ezS = worldToSaturn(ezW[0], ezW[1], ezW[2]);
+
+        const invScale = 1.0 / scale;
+        const invScaleY = 1.0 / scaleY;
+
+        for (let row = rowMin; row <= rowMax; row++) {
+          const sy = (cy - row) * invScaleY;
+          const baseDx = eyS[0] * sy + ezS[0];
+          const baseDy = eyS[1] * sy + ezS[1];
+          const baseDz = eyS[2] * sy + ezS[2];
+          const rowStart = row * width;
+
+          for (let col = colMin; col <= colMax; col++) {
+            const sx = (col - cx) * invScale;
+            const dx = exS[0] * sx + baseDx;
+            const dy = exS[1] * sx + baseDy;
+            const dz = exS[2] * sx + baseDz;
+
+            let bestZ = -1e9;
+            let bestCh = " ";
+            let bestCol = null;
+
+            // (A) Saturn Oblate Spheroid
+            if (planetVis > 0.02) {
+              const aQ = dx * dx + dy * dy * invOb2 + dz * dz;
+              const bQ = 2.0 * (osx * dx + osy * dy * invOb2 + osz * dz);
+              const disc = bQ * bQ - 4.0 * aQ * cQuad;
+              if (disc >= 0.0) {
+                const tHit = (-bQ - Math.sqrt(disc)) / (2.0 * aQ);
+                if (tHit > 0.0) {
+                  bestZ = CAM_DIST * (1.0 - tHit);
+                  const px = osx + dx * tHit;
+                  const py = osy + dy * tHit;
+                  const pz = osz + dz * tHit;
+
+                  let nx = px, ny = py * invOb2, nz = pz;
+                  const nlen = Math.sqrt(nx * nx + ny * ny + nz * nz) + 1e-6;
+                  nx /= nlen; ny /= nlen; nz /= nlen;
+
+                  const vlen = Math.sqrt(dx * dx + dy * dy + dz * dz) + 1e-6;
+                  const ndotv = clamp(-(nx * dx + ny * dy + nz * dz) / vlen, 0.0, 1.0);
+                  const rim = Math.pow(Math.max(0.0, 1.0 - ndotv), 2.35);
+
+                  const ndotl = nx * sxSun + ny * sySun + nz * szSun;
+                  const diff = clamp((ndotl + 0.14) / 1.14, 0.0, 1.0);
+
+                  const lat = clamp(py / (SATURN_R * SATURN_OBLATE), -1.0, 1.0);
+                  const lon = Math.atan2(pz, px) - spinPhase;
+                  const swirl = 0.035 * Math.sin(lon * 2.0 + lat * 11.0) + 0.020 * Math.cos(lon * 3.0 - lat * 17.0);
+                  const bandV = clamp(
+                    0.50
+                    + 0.24 * Math.sin((lat + swirl) * 19.0)
+                    + 0.16 * Math.cos((lat - swirl * 0.6) * 33.0)
+                    + 0.10 * Math.sin(lat * 7.0),
+                    0.0, 1.0
+                  );
+
+                  let ringSh = 1.0;
+                  if (Math.abs(sySun) > 1e-4) {
+                    const tRs = -py / sySun;
+                    if (tRs > 0.0) {
+                      const rsx = px + sxSun * tRs;
+                      const rsz = pz + szSun * tRs;
+                      const rHit = Math.hypot(rsx, rsz);
+                      if (rHit <= ringRevealR) {
+                        const rDens = ringDensityAt(rHit);
+                        if (rDens > 0.05) ringSh = 1.0 - 0.52 * rDens;
+                      }
+                    }
+                  }
+
+                  let baseLum = (0.09 + 0.82 * Math.pow(diff, 0.88) * ringSh) * (0.78 + 0.28 * bandV);
+                  baseLum *= (1.0 - theme.eclipseDarken * (1.0 - rim * 0.9));
+                  const rimAdd = rim * theme.rimStrength * (0.45 + 0.55 * diff + theme.eclipseDarken * 0.8);
+                  const lum = clamp(baseLum + rimAdd, 0.05, 0.99);
+
+                  const bandCol = lerpRgb(theme.planetBandA, theme.planetBandB, bandV);
+                  let colP = baseLum < 0.48
+                    ? lerpRgb(theme.planetDark, bandCol, baseLum / 0.48)
+                    : lerpRgb(bandCol, theme.planetHi, clamp((baseLum - 0.48) / 0.52));
+                  if (rimAdd > 0.04) colP = lerpRgb(colP, theme.rimCol, clamp(rimAdd * 1.15, 0.0, 0.95));
+
+                  bestCh = PLANET_RAMP[(lum * pRampMax) | 0];
+                  bestCol = scaleRgb(colP, planetVis);
+                }
+              }
+            }
+
+            // (B) Saturn Concentric Rings (y_local = 0)
+            if (ringProg > 0.02 && Math.abs(dy) > 1e-5) {
+              const tRing = -osy / dy;
+              if (tRing > 0.0) {
+                const rzR = CAM_DIST * (1.0 - tRing);
+                if (rzR > bestZ) {
+                  const rx = osx + dx * tRing;
+                  const rzL = osz + dz * tRing;
+                  const rad = Math.hypot(rx, rzL);
+                  if (rad >= RING_C_IN && rad <= ringRevealR) {
+                    let dens = ringDensityAt(rad);
+                    if (dens > 0.04) {
+                      const sh = pointInSaturnShadow(rx, 0.0, rzL);
+                      if (rad < RING_B_IN && ((col + row) & 1) === 1 && sh < 0.5) dens *= 0.45;
+
+                      const ang = Math.atan2(rzL, rx);
+                      const ice = 0.88 + 0.12 * Math.sin(ang * 9.0 - t * (1.8 / Math.pow(rad, 1.4)) + rad * 22.0);
+                      let wave = 0.0;
+                      if (ringWaveAmp > 0.01) {
+                        const dw = (rad - ringWaveR) / 0.11;
+                        wave = ringWaveAmp * Math.exp(-dw * dw);
+                      }
+
+                      const sunLit = lerp(1.0, 0.14, sh);
+                      const lumR = clamp(dens * ice * sunLit + 0.55 * wave * sunLit, 0.06, 0.99);
+
+                      let colR = lumR < 0.46
+                        ? lerpRgb(theme.ringDark, theme.ringMid, lumR / 0.46)
+                        : lerpRgb(theme.ringMid, theme.ringHi, (lumR - 0.46) / 0.54);
+                      if (wave > 0.15) colR = lerpRgb(colR, theme.ringSpark, clamp(wave * 0.85, 0.0, 0.95));
+
+                      bestZ = rzR;
+                      bestCh = RING_RAMP[(lumR * rRampMax) | 0];
+                      bestCol = colR;
+                    }
+                  }
+                }
+              }
+            }
+
+            if (bestCh !== " ") {
+              const idx = rowStart + col;
+              zbuf[idx] = bestZ;
+              chars[idx] = bestCh;
+              colors[idx] = bestCol;
+            }
+          }
+        }
+
+        // 2. Sparkling Ice-Crystal Dust Rotating Along Saturn's Rings
+        const sparkles = this.ringSparkles.activeSparkles(t, ringRevealR, ringWaveR, theme);
+        for (let i = 0; i < sparkles.length; i++) {
+          const [spx, spy, spz, spch, spcol] = sparkles[i];
+          const [scol, srow, rz] = project(spx, spy, spz);
+          if (scol >= 0 && scol < width && srow >= 0 && srow < height) {
+            const idx = srow * width + scol;
+            if (rz + 0.04 > zbuf[idx]) {
+              zbuf[idx] = rz + 0.04;
+              chars[idx] = spch;
+              colors[idx] = spcol;
+            }
+          }
+        }
+
+        // 3. Orbiting Moons (Titan, Enceladus, Rhea)
+        const moons = this.moons.activeMoons(t, theme);
+        for (let i = 0; i < moons.length; i++) {
+          const [mwx, mwy, mwz, sizeType, lit, mcol, trail] = moons[i];
+          for (let j = 0; j < trail.length; j++) {
+            const [twx, twy, twz, trA] = trail[j];
+            if (trA > 0.12) {
+              const [tc, tr, trz] = project(twx, twy, twz);
+              if (tc >= 0 && tc < width && tr >= 0 && tr < height) {
+                const idx = tr * width + tc;
+                if (trz > zbuf[idx]) {
+                  zbuf[idx] = trz;
+                  chars[idx] = trA > 0.42 ? "·" : ".";
+                  colors[idx] = scaleRgb(theme.moonEnceladus, trA * 0.55);
+                }
+              }
+            }
+          }
+
+          const [mc, mr, mrz] = project(mwx, mwy, mwz);
+          let cells;
+          if (sizeType === 2) {
+            const rimC = scaleRgb(mcol, 0.65);
+            cells = [[-1, "(", rimC], [0, lit > 0.5 ? "O" : "o", mcol], [1, ")", rimC]];
+          } else if (sizeType === 1) {
+            cells = [[0, lit > 0.65 ? "*" : "o", mcol]];
+          } else {
+            cells = [[0, lit > 0.45 ? "o" : "·", mcol]];
+          }
+
+          for (let j = 0; j < cells.length; j++) {
+            const [dc, mch, mrgb] = cells[j];
+            const ci = mc + dc;
+            if (ci >= 0 && ci < width && mr >= 0 && mr < height) {
+              const idx = mr * width + ci;
+              if (mrz + 0.02 > zbuf[idx]) {
+                zbuf[idx] = mrz + 0.02;
+                chars[idx] = mch;
+                colors[idx] = mrgb;
+              }
+            }
+          }
+        }
+
+        // 4. Deep-Space Parallax Starfield, Galactic Dust, Comets & Meteor Showers
+        const activeMeteors = this.cosmos.draw(t, width, height, camYaw, theme, this.manualShowers, chars, colors, zbuf);
+
+        let letterCount = 0;
+        for (let i = 0; i < size; i++) {
+          if (chars[i] !== " ") letterCount++;
+        }
+
+        // 5. Minimalist Poetic Caption
+        const [msg, msgVis, reveal] = this._activeCaption(t);
+        if (msgVis > 0.03 && msg) {
+          const msgRow = Math.max(1, height - 3);
+          const startCol = Math.max(0, ((width - msg.length) / 2) | 0);
+          const captionCol = scaleRgb(lerpRgb([236, 234, 244], theme.ringHi, 0.35), msgVis);
+          const padL = Math.max(0, startCol - 2);
+          const padR = Math.min(width, startCol + msg.length + 2);
+          for (let colI = padL; colI < padR; colI++) {
+            chars[msgRow * width + colI] = " ";
+          }
+          const lim = Math.min(msg.length, reveal);
+          for (let i = 0; i < lim; i++) {
+            const ch = msg[i];
+            const colI = startCol + i;
+            if (colI >= 0 && colI < width && ch !== " ") {
+              const idx = msgRow * width + colI;
+              chars[idx] = ch;
+              colors[idx] = captionCol;
+            }
+          }
+        }
+
+        // 6. Subtle Corner HUD
+        const writeText = (row, col, text, colRgb) => {
+          if (row < 0 || row >= height) return;
+          for (let i = 0; i < text.length; i++) {
+            const x = col + i;
+            if (x >= 0 && x < width) {
+              const idx = row * width + x;
+              chars[idx] = text[i];
+              colors[idx] = colRgb;
+            }
+          }
+        };
+
+        if (this._hudAlpha > 0.04) {
+          const ha = this._hudAlpha;
+          const hudDim = scaleRgb([138, 136, 154], ha);
+          const hudAccent = scaleRgb(theme.hudAccent, ha);
+
+          const timerStr = `t ${t.toFixed(2).padStart(5, " ")}s`;
+          writeText(0, width - timerStr.length - 3, " " + timerStr + " ", hudDim);
+
+          if (this._statusText && t < this._statusUntil) {
+            const stFade = smoothstep((this._statusUntil - t) / 0.55);
+            writeText(0, 2, this._statusText, scaleRgb(hudAccent, stFade));
+          }
+
+          if (height >= 12) {
+            const stat1 = `moons 3  |  meteors ${activeMeteors}`;
+            const stat2 = `letters ${letterCount.toLocaleString("en-US")}  |  theme ${this.themeName}`;
+            writeText(height - 2, 2, stat1, activeMeteors > 1 ? hudAccent : hudDim);
+            writeText(height - 1, 2, stat2, hudDim);
+          }
+        }
+
+        return { chars, colors };
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Canvas Setup, Responsive Sizing & Event Handling
+    // -----------------------------------------------------------------------
+    const canvas = document.getElementById("stage");
+    const ctx = canvas.getContext("2d", { alpha: false });
+    const controlsEl = document.getElementById("controls");
+    const restoreHudEl = document.getElementById("restore-hud");
+
+    const scene = new SaturnCosmosScene(INITIAL_MESSAGE, paramTheme, !paramNoHud);
+
+    let gridW = 100;
+    let gridH = 44;
+    let charW = 8;
+    let charH = 16;
+    let fontSize = 14;
+    let offsetX = 0;
+    let offsetY = 0;
+    let fontSpec = "";
+
+    function syncControlButtons() {
+      if (scene.showHud) {
+        controlsEl.classList.remove("hidden");
+        restoreHudEl.classList.remove("visible");
+      } else {
+        controlsEl.classList.add("hidden");
+        restoreHudEl.classList.add("visible");
+      }
+    }
+    syncControlButtons();
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+
+      canvas.width = Math.max(1, Math.floor(vw * dpr));
+      canvas.height = Math.max(1, Math.floor(vh * dpr));
+      canvas.style.width = `${vw}px`;
+      canvas.style.height = `${vh}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const targetFont = Math.min(16, Math.max(9.5, Math.min(vw / 68, vh / 44)));
+      fontSize = Math.round(targetFont * 2) / 2;
+      fontSpec = `${fontSize}px "JetBrains Mono", "Cascadia Code", "Fira Code", "Consolas", "DejaVu Sans Mono", "Courier New", monospace`;
+      ctx.font = fontSpec;
+      charW = ctx.measureText("M").width;
+      charH = Math.round(fontSize * 1.18);
+
+      gridW = Math.max(40, Math.floor(vw / charW));
+      gridH = Math.max(24, Math.floor(vh / charH));
+      offsetX = Math.floor((vw - gridW * charW) * 0.5);
+      offsetY = Math.floor((vh - gridH * charH) * 0.5);
+    }
+
+    window.addEventListener("resize", resize);
+    resize();
+
+    let t0 = performance.now();
+    const nowSec = () => (performance.now() - t0) / 1000.0;
+
+    function triggerAction(action) {
+      const t = nowSec();
+      if (action === "meteors") scene.triggerMeteorShower(t);
+      else if (action === "theme") scene.cycleTheme(t);
+      else if (action === "orbit") scene.toggleOrbit(t);
+      else if (action === "hud") scene.toggleHud(t);
+      else if (action === "replay") {
+        t0 = performance.now();
+        scene.resetState();
+      }
+    }
+
+    controlsEl.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-action]");
+      if (btn) {
+        e.stopPropagation();
+        triggerAction(btn.dataset.action);
+      }
+    });
+    restoreHudEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      triggerAction("hud");
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = nowSec();
+      const k = e.key.toLowerCase();
+      if (e.code === "Space" || k === " ") {
+        e.preventDefault();
+        scene.triggerMeteorShower(t);
+      } else if (k === "c") {
+        scene.cycleTheme(t);
+      } else if (e.key === "ArrowLeft" || k === "a") {
+        e.preventDefault();
+        scene.nudgeYaw(-0.22, t);
+      } else if (e.key === "ArrowRight" || k === "d") {
+        e.preventDefault();
+        scene.nudgeYaw(0.22, t);
+      } else if (k === "o" || k === "0") {
+        scene.toggleOrbit(t);
+      } else if (k === "h") {
+        scene.toggleHud(t);
+      } else if (k === "r") {
+        t0 = performance.now();
+        scene.resetState();
+      }
+    });
+
+    let pointerDown = false;
+    let pointerStartX = 0;
+    let pointerLastX = 0;
+    let pointerMoved = false;
+
+    canvas.addEventListener("pointerdown", (e) => {
+      pointerDown = true;
+      pointerStartX = e.clientX;
+      pointerLastX = e.clientX;
+      pointerMoved = false;
+      canvas.classList.add("dragging");
+      canvas.setPointerCapture(e.pointerId);
+    });
+
+    canvas.addEventListener("pointermove", (e) => {
+      if (!pointerDown) return;
+      const dx = e.clientX - pointerLastX;
+      pointerLastX = e.clientX;
+      if (Math.abs(e.clientX - pointerStartX) > 6) pointerMoved = true;
+      if (pointerMoved) {
+        const yawDelta = (dx / Math.max(240, window.innerWidth)) * 2.2;
+        scene.userYawTarget = clamp(scene.userYawTarget + yawDelta, -Math.PI, Math.PI);
+      }
+    });
+
+    const endPointer = (e) => {
+      if (!pointerDown) return;
+      pointerDown = false;
+      canvas.classList.remove("dragging");
+      if (!pointerMoved) scene.triggerMeteorShower(nowSec());
+      try {
+        canvas.releasePointerCapture(e.pointerId);
+      } catch (_) {}
+    };
+    canvas.addEventListener("pointerup", endPointer);
+    canvas.addEventListener("pointercancel", endPointer);
+
+    // -----------------------------------------------------------------------
+    // 60 FPS Render Loop
+    // -----------------------------------------------------------------------
+    function frame() {
+      const t = nowSec();
+      const cellAspect = charW / charH;
+      const { chars, colors } = scene.renderToBuffer(t, gridW, gridH, cellAspect);
+
+      ctx.fillStyle = "#000000";
+      ctx.fillRect(0, 0, window.innerWidth, window.innerHeight);
+
+      ctx.font = fontSpec;
+      ctx.textBaseline = "top";
+
+      let lastColor = "";
+      for (let r = 0; r < gridH; r++) {
+        const y = offsetY + r * charH;
+        const rowStart = r * gridW;
+        for (let c = 0; c < gridW; c++) {
+          const idx = rowStart + c;
+          const ch = chars[idx];
+          if (ch === " ") continue;
+          const col = colors[idx];
+          const css = `rgb(${col[0]},${col[1]},${col[2]})`;
+          if (css !== lastColor) {
+            ctx.fillStyle = css;
+            lastColor = css;
+          }
+          ctx.fillText(ch, offsetX + c * charW, y);
+        }
+      }
+
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  })();
+  </script>
+</body>
+</html>
