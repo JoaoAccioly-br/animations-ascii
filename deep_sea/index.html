@@ -1,0 +1,1734 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Deep Sea — 3D ASCII Abyssal Ecosystem</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000003;
+      overflow: hidden;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+      font-family: "JetBrains Mono", "Cascadia Code", "Fira Code", "Consolas", "DejaVu Sans Mono", "Courier New", monospace;
+    }
+    html.embed, body.embed {
+      background: transparent;
+    }
+    #stage {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      cursor: grab;
+    }
+    #stage.dragging {
+      cursor: grabbing;
+    }
+    body.embed #stage {
+      cursor: pointer;
+    }
+    body.embed #stage.dragging {
+      cursor: pointer;
+    }
+    #controls {
+      position: fixed;
+      right: 14px;
+      bottom: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 10px;
+      z-index: 10;
+      transition: opacity 0.25s ease;
+    }
+    #controls.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+    #controls button {
+      background: transparent;
+      border: none;
+      color: rgb(116, 130, 172);
+      font-family: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      padding: 2px 4px;
+      transition: color 0.15s ease;
+    }
+    #controls button:hover,
+    #controls button:focus-visible {
+      color: rgb(184, 200, 255);
+      outline: none;
+    }
+    #restore-hud {
+      position: fixed;
+      right: 12px;
+      bottom: 8px;
+      background: transparent;
+      border: none;
+      color: rgba(132, 146, 192, 0.30);
+      font-family: inherit;
+      font-size: 11px;
+      cursor: pointer;
+      padding: 4px 6px;
+      z-index: 10;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.25s ease, color 0.15s ease;
+    }
+    #restore-hud.visible {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    #restore-hud:hover {
+      color: rgb(184, 200, 255);
+    }
+    body.embed #controls,
+    body.embed #restore-hud {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stage" aria-label="Deep Sea 3D ASCII abyssal ecosystem"></canvas>
+
+  <div id="controls" aria-label="Animation controls">
+    <button type="button" data-action="ripple">[space] ripple</button>
+    <button type="button" data-action="theme">[c] theme</button>
+    <button type="button" data-action="orbit">[o] orbit</button>
+    <button type="button" data-action="hud">[h] hud</button>
+    <button type="button" data-action="replay">[r] replay</button>
+  </div>
+  <button id="restore-hud" type="button" title="Show HUD (h)">[h]</button>
+
+  <script>
+  (() => {
+    "use strict";
+
+    // -----------------------------------------------------------------------
+    // URL Parameters
+    //   ?embed=1&theme=portfolio
+    //   ?theme=abyss|portfolio|twilight|emerald|thermal
+    //   ?msg=DEEP-SEA|MIDNIGHT-ZONE&nohud=1&rays=0&fps=30
+    // -----------------------------------------------------------------------
+    const params = new URLSearchParams(window.location.search);
+    const isTruthy = (v) => ["1", "true", "yes", "on"].includes((v || "").toLowerCase());
+    const isFalsy = (v) => ["0", "false", "no", "off"].includes((v || "").toLowerCase());
+
+    const isEmbed = isTruthy(params.get("embed"));
+    if (isEmbed) {
+      document.documentElement.classList.add("embed");
+      document.body.classList.add("embed");
+    }
+
+    function formatCaptionPhrase(raw) {
+      const normalized = raw.replace(/[-_]+/g, " ").trim();
+      if (!normalized) return "";
+      const words = normalized.split(/\s+/);
+      const alreadySpaced = words.every((w) => Array.from(w).length <= 1);
+      if (alreadySpaced) return normalized;
+      return words.map((w) => Array.from(w).join(" ")).join("   ");
+    }
+
+    const paramMsg = params.get("msg");
+    const paramTheme = (params.get("theme") || (isEmbed ? "portfolio" : "abyss")).toLowerCase();
+    const paramShowRays = !isFalsy(params.get("rays"));
+    const paramNoHud = isEmbed || isTruthy(params.get("nohud")) || isFalsy(params.get("hud"));
+
+    const rawFps = parseInt(params.get("fps") || "", 10);
+    const targetFps = Number.isFinite(rawFps) && rawFps > 0
+      ? Math.max(1, Math.min(120, rawFps))
+      : (isEmbed ? 30 : 60);
+
+    const DEFAULT_MESSAGE = "D E E P   S E A";
+    const INITIAL_MESSAGE = isEmbed
+      ? ""
+      : (paramMsg !== null ? paramMsg : DEFAULT_MESSAGE);
+
+    // -----------------------------------------------------------------------
+    // Math, ASCII Ramps & Color Utilities
+    // -----------------------------------------------------------------------
+    const TAU = Math.PI * 2.0;
+    const BODY_RAMP = " .·,:;~=+*oO#%@";
+    const FIN_RAMP = " .·:-~=+*";
+
+    function makeRng(seed) {
+      let a = seed >>> 0;
+      const next = () => {
+        a |= 0;
+        a = (a + 0x6D2B79F5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      return {
+        random: next,
+        uniform: (lo, hi) => lo + (hi - lo) * next(),
+        choice: (arr) => arr[Math.floor(next() * arr.length)],
+      };
+    }
+
+    const clamp = (v, lo = 0.0, hi = 1.0) => (v < lo ? lo : v > hi ? hi : v);
+    const smoothstep = (t) => {
+      const x = clamp(t);
+      return x * x * (3.0 - 2.0 * x);
+    };
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const posMod = (x, m) => ((x % m) + m) % m;
+
+    const lerpRgb = (c1, c2, t) => {
+      const k = clamp(t);
+      return [
+        (c1[0] + (c2[0] - c1[0]) * k) | 0,
+        (c1[1] + (c2[1] - c1[1]) * k) | 0,
+        (c1[2] + (c2[2] - c1[2]) * k) | 0,
+      ];
+    };
+
+    const scaleRgb = (c, f) => {
+      const k = f < 0 ? 0 : f;
+      const r = (c[0] * k) | 0;
+      const g = (c[1] * k) | 0;
+      const b = (c[2] * k) | 0;
+      return [r > 255 ? 255 : r, g > 255 ? 255 : g, b > 255 ? 255 : b];
+    };
+
+    // -----------------------------------------------------------------------
+    // 5 Deep-Sea Themes (Smooth Full-Scene Crossfade)
+    //   portfolio: strictly monochromatic deep indigo -> periwinkle -> ice-blue
+    //              (#1c2463 -> #7381d6 -> #e9eeff, zero yellow)
+    // -----------------------------------------------------------------------
+    const THEME_ORDER = ["portfolio", "abyss", "twilight", "emerald", "thermal"];
+
+    const THEMES = {
+      portfolio: {
+        bgTop: [0, 0, 3],
+        bgBottom: [10, 18, 98],
+        rayCol: [44, 58, 152],
+        seabedDark: [36, 48, 134],
+        seabedMid: [66, 80, 174],
+        kelpBase: [44, 56, 148],
+        kelpMid: [82, 96, 192],
+        kelpTip: [142, 158, 236],
+        fishDeep: [50, 62, 154],
+        fishMid: [115, 129, 214],
+        fishEye: [204, 216, 255],
+        heroDeep: [38, 48, 136],
+        heroMid: [84, 98, 196],
+        heroRim: [148, 164, 238],
+        heroFin: [98, 114, 208],
+        lureGlow: [184, 200, 255],
+        lurePeak: [233, 238, 255],
+        snowA: [115, 129, 214],
+        snowB: [176, 192, 250],
+        bubbleCol: [146, 162, 238],
+        rippleCol: [176, 194, 255],
+        hudAccent: [168, 184, 255],
+      },
+      abyss: {
+        bgTop: [0, 2, 8],
+        bgBottom: [4, 18, 52],
+        rayCol: [24, 78, 138],
+        seabedDark: [16, 46, 98],
+        seabedMid: [34, 96, 158],
+        kelpBase: [18, 60, 118],
+        kelpMid: [38, 128, 186],
+        kelpTip: [98, 216, 246],
+        fishDeep: [26, 74, 142],
+        fishMid: [58, 162, 224],
+        fishEye: [152, 246, 255],
+        heroDeep: [18, 56, 124],
+        heroMid: [42, 148, 218],
+        heroRim: [98, 242, 255],
+        heroFin: [54, 174, 232],
+        lureGlow: [98, 242, 255],
+        lurePeak: [226, 253, 255],
+        snowA: [72, 192, 238],
+        snowB: [134, 224, 255],
+        bubbleCol: [142, 220, 248],
+        rippleCol: [108, 244, 255],
+        hudAccent: [98, 242, 255],
+      },
+      twilight: {
+        bgTop: [3, 0, 10],
+        bgBottom: [24, 12, 62],
+        rayCol: [66, 42, 134],
+        seabedDark: [44, 26, 102],
+        seabedMid: [86, 54, 158],
+        kelpBase: [56, 34, 124],
+        kelpMid: [118, 76, 198],
+        kelpTip: [188, 134, 246],
+        fishDeep: [64, 42, 138],
+        fishMid: [136, 92, 214],
+        fishEye: [228, 182, 255],
+        heroDeep: [48, 28, 114],
+        heroMid: [122, 74, 206],
+        heroRim: [216, 150, 255],
+        heroFin: [148, 98, 224],
+        lureGlow: [216, 150, 255],
+        lurePeak: [248, 234, 255],
+        snowA: [146, 106, 224],
+        snowB: [204, 164, 250],
+        bubbleCol: [192, 158, 244],
+        rippleCol: [216, 156, 255],
+        hudAccent: [216, 150, 255],
+      },
+      emerald: {
+        bgTop: [0, 5, 8],
+        bgBottom: [6, 36, 44],
+        rayCol: [20, 88, 94],
+        seabedDark: [14, 62, 74],
+        seabedMid: [30, 116, 124],
+        kelpBase: [16, 78, 86],
+        kelpMid: [36, 156, 148],
+        kelpTip: [98, 234, 198],
+        fishDeep: [22, 86, 98],
+        fishMid: [46, 178, 166],
+        fishEye: [148, 255, 224],
+        heroDeep: [14, 68, 82],
+        heroMid: [34, 168, 154],
+        heroRim: [98, 255, 206],
+        heroFin: [50, 198, 178],
+        lureGlow: [98, 255, 206],
+        lurePeak: [228, 255, 246],
+        snowA: [64, 208, 184],
+        snowB: [132, 242, 222],
+        bubbleCol: [148, 238, 224],
+        rippleCol: [104, 255, 212],
+        hudAccent: [98, 255, 206],
+      },
+      thermal: {
+        bgTop: [3, 3, 10],
+        bgBottom: [18, 22, 54],
+        rayCol: [44, 54, 102],
+        seabedDark: [34, 38, 80],
+        seabedMid: [66, 76, 124],
+        kelpBase: [40, 48, 96],
+        kelpMid: [76, 92, 142],
+        kelpTip: [148, 134, 148],
+        fishDeep: [46, 56, 108],
+        fishMid: [88, 104, 156],
+        fishEye: [255, 196, 114],
+        heroDeep: [34, 42, 88],
+        heroMid: [76, 94, 146],
+        heroRim: [158, 164, 198],
+        heroFin: [98, 114, 162],
+        lureGlow: [255, 174, 66],
+        lurePeak: [255, 238, 196],
+        snowA: [112, 128, 176],
+        snowB: [242, 176, 96],
+        bubbleCol: [152, 168, 208],
+        rippleCol: [255, 184, 88],
+        hudAccent: [255, 174, 66],
+      },
+    };
+
+    function lerpTheme(a, b, t) {
+      if (t >= 0.999) return b;
+      if (t <= 0.001) return a;
+      const out = {};
+      for (const key of Object.keys(a)) {
+        out[key] = lerpRgb(a[key], b[key], t);
+      }
+      return out;
+    }
+
+    const _LX = -0.18, _LY = 0.88, _LZ = 0.44;
+    const _LLEN = Math.hypot(_LX, _LY, _LZ);
+    const LIGHT = [_LX / _LLEN, _LY / _LLEN, _LZ / _LLEN];
+
+    // -----------------------------------------------------------------------
+    // Layer 0: Subtle Overhead Ocean Light Rays
+    // -----------------------------------------------------------------------
+    function drawLightRays(t, w, h, theme, embedMode, chars, colors, zbuf) {
+      const fade = smoothstep(t / 2.2) * (embedMode ? 0.58 : 0.88);
+      if (fade <= 0.02) return;
+      const rays = [
+        [0.16, 0.14, 0.068, 0.28, 0.4],
+        [0.44, 0.12, 0.082, 0.24, 2.1],
+        [0.72, 0.13, 0.072, 0.31, 4.0],
+        [0.90, 0.11, 0.056, 0.26, 5.4],
+      ];
+      const maxRow = (h * 0.70) | 0;
+      for (let r = 0; r < maxRow; r++) {
+        const yNorm = r / Math.max(1, h);
+        const vertFade = Math.pow(1.0 - yNorm / 0.70, 1.75);
+        if (vertFade < 0.06) continue;
+        const rowStart = r * w;
+        for (let k = 0; k < rays.length; k++) {
+          const [topNx, slant, halfW, spd, ph] = rays[k];
+          const sway = 0.025 * Math.sin(t * spd + ph);
+          const centerX = (topNx + sway + slant * yNorm) * w;
+          const span = Math.max(2.0, (halfW * (1.0 + 0.75 * yNorm)) * w);
+          const c0 = Math.max(0, Math.floor(centerX - span));
+          const c1 = Math.min(w - 1, Math.ceil(centerX + span));
+          const pulse = 0.65 + 0.35 * Math.sin(t * (spd * 1.45) + ph + yNorm * 2.0);
+
+          for (let c = c0; c <= c1; c++) {
+            const hVal = ((Math.imul(c, 73856093) ^ Math.imul(r, 19349663)) >>> 0) & 31;
+            if (hVal > 4) continue;
+            const idx = rowStart + c;
+            if (zbuf[idx] > -9.4) continue;
+            const distN = Math.abs(c - centerX) / span;
+            if (distN >= 1.0) continue;
+            const strength = Math.pow(1.0 - distN * distN, 1.5) * vertFade * pulse * fade;
+            if (strength < 0.12) continue;
+            chars[idx] = strength > 0.52 ? ":" : (strength > 0.28 ? "·" : ".");
+            colors[idx] = scaleRgb(theme.rayCol, clamp(strength * 0.92, 0.0, 1.0));
+            zbuf[idx] = -9.6;
+          }
+        }
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Layer 1: Adaptive Abyssal Seabed & Swaying Kelp Forest
+    // -----------------------------------------------------------------------
+    class AbyssalFloorAndKelp {
+      constructor(rng) {
+        // Normalized x in [-1.02, +1.02] so fronds span edge-to-edge at ANY aspect ratio
+        // Taller fronds frame the outer edges; shorter sparse sea-grass keeps the center calm
+        this.fronds = [];
+        const frondCount = 12;
+        for (let i = 0; i < frondCount; i++) {
+          const u = (i / (frondCount - 1)) * 2.0 - 1.0; // -1..+1
+          const edgeBoost = 0.28 + 0.72 * Math.pow(Math.abs(u), 1.45);
+          const nx = u * 0.96 + rng.uniform(-0.04, 0.04);
+          const bz = rng.uniform(-0.82, 0.28);
+          const heightFrac = clamp(edgeBoost * rng.uniform(0.18, 0.34), 0.09, 0.36);
+          const phase = rng.uniform(0.0, TAU);
+          const freq = rng.uniform(0.52, 0.88);
+          const hasLeaves = rng.random() < 0.65;
+          const seed = rng.uniform(0.0, TAU);
+          this.fronds.push([nx, bz, heightFrac, phase, freq, hasLeaves, seed]);
+        }
+
+        // Calm layered seafloor contour ridges (bottom ~14% of viewport)
+        this.ridges = [
+          [-0.78, 0.095, 1.55, 0.5, 0.62],
+          [-0.24, 0.058, 2.05, 2.3, 0.80],
+          [ 0.20, 0.025, 2.65, 4.1, 0.96],
+        ];
+      }
+
+      render(t, visHalfX, visHalfY, theme, ripples, plot) {
+        const fadeIn = smoothstep(t / 1.7);
+        if (fadeIn <= 0.03) return;
+
+        const floorY = -visHalfY * 0.98;
+        const totalHView = visHalfY * 2.0;
+        const xSpan = visHalfX * 1.14;
+
+        // 1a. Calm layered abyssal seabed dunes spanning full visible width
+        const ridgeSamples = Math.max(44, Math.min(132, Math.round(visHalfX * 44)));
+        for (let rIdx = 0; rIdx < this.ridges.length; rIdx++) {
+          const [rz, hBase, freq, ph, depthShade] = this.ridges[rIdx];
+          for (let i = 0; i <= ridgeSamples; i++) {
+            const s = i / ridgeSamples;
+            const wx = lerp(-xSpan, xSpan, s);
+            const hWave =
+              0.46 * Math.sin(wx * freq + ph) +
+              0.24 * Math.sin(wx * (freq * 1.7) - ph * 0.6) +
+              0.14 * Math.cos(wx * (freq * 0.5) + rIdx * 1.3);
+            const crestY = floorY + (hBase + 0.028 * (0.5 + 0.5 * hWave)) * totalHView;
+
+            // Soft crest line + sparse sediment speckles below
+            for (let row = 0; row < 3; row++) {
+              const wy = crestY - row * (totalHView * 0.028);
+              if (wy < floorY - 0.08) continue;
+              const hash = ((Math.imul(i + 17, 2654435761) ^ Math.imul(row + rIdx * 5, 19349663)) >>> 0) & 15;
+              if (row === 0 && hash > 12) continue;
+              if (row === 1 && hash > 5) continue;
+              if (row === 2 && hash > 3) continue;
+
+              const rippleBoost = sampleRippleGlow(wx, wy, rz, t, ripples);
+              let ch;
+              if (row === 0) {
+                ch = hash < 5 ? "~" : (hash < 9 ? "_" : (hash < 11 ? "-" : "·"));
+              } else if (row === 1) {
+                ch = hash < 3 ? "·" : ".";
+              } else {
+                ch = ".";
+              }
+
+              const baseCol = lerpRgb(theme.seabedDark, theme.seabedMid, (row === 0 ? 0.78 : 0.34) * depthShade);
+              const litCol = rippleBoost > 0.02 ? lerpRgb(baseCol, theme.rippleCol, clamp(rippleBoost * 0.65, 0.0, 0.78)) : baseCol;
+              const shade = clamp((row === 0 ? 0.88 : (row === 1 ? 0.60 : 0.44)) * fadeIn + rippleBoost * 0.35, 0.0, 1.0);
+              plot(wx, wy, rz, ch, scaleRgb(litCol, shade), -0.25 + rIdx * 0.04);
+            }
+          }
+        }
+
+        // 1b. Swaying kelp fronds rooted along the seabed
+        const steps = 15;
+        for (let f = 0; f < this.fronds.length; f++) {
+          const [nx, bz, heightFrac, ph, freq, hasLeaves, seed] = this.fronds[f];
+          const bx = nx * visHalfX * 1.00;
+          const totalH = heightFrac * totalHView;
+          const rootY = floorY + 0.025 * totalHView + 0.015 * Math.sin(bx * 2.0 + seed);
+          const depthFactor = clamp(0.66 + (bz + 0.85) * 0.30, 0.56, 1.0);
+
+          for (let i = 0; i < steps; i++) {
+            const s = i / (steps - 1);
+            const curPhase = t * freq - s * 2.45 + ph;
+            const sway = (0.025 + 0.12 * Math.pow(s, 1.38)) * Math.sin(curPhase)
+              + 0.024 * Math.sin(t * 0.36 - s * 1.3 + seed);
+            const slope = Math.cos(curPhase);
+
+            const wx = bx + sway;
+            const wy = rootY + s * totalH;
+            const wz = bz + 0.030 * Math.cos(t * freq * 0.72 + ph + s * 1.8);
+
+            const rippleBoost = sampleRippleGlow(wx, wy, wz, t, ripples);
+            const baseShade = (0.58 + 0.42 * s) * depthFactor * fadeIn;
+
+            let col = s < 0.62
+              ? lerpRgb(theme.kelpBase, theme.kelpMid, s / 0.62)
+              : lerpRgb(theme.kelpMid, theme.kelpTip, (s - 0.62) / 0.38);
+            if (rippleBoost > 0.02) {
+              col = lerpRgb(col, theme.lurePeak, clamp(rippleBoost * 0.62, 0.0, 0.82));
+            }
+
+            if (i === steps - 1) {
+              const tipPulse = 0.68 + 0.32 * Math.sin(t * 1.8 + ph);
+              const tipCh = rippleBoost > 0.35 ? "*" : (tipPulse > 0.85 ? "°" : "·");
+              plot(wx, wy, wz, tipCh, scaleRgb(col, clamp(baseShade * tipPulse + rippleBoost * 0.40, 0.0, 1.0)), -0.10);
+            } else {
+              let ch;
+              if (Math.abs(slope) > 0.58) ch = slope > 0 ? ")" : "(";
+              else if (Math.abs(slope) > 0.32) ch = slope > 0 ? "/" : "\\";
+              else ch = (i & 1) === 0 ? "|" : ":";
+              plot(wx, wy, wz, ch, scaleRgb(col, clamp(baseShade + rippleBoost * 0.32, 0.0, 1.0)), -0.10);
+
+              // Delicate alternating kelp blades
+              if (hasLeaves && i >= 3 && i <= steps - 3 && (i % 3 === 0)) {
+                const side = ((i + f) & 1) === 0 ? 1.0 : -1.0;
+                const leafDx = side * (0.042 + 0.012 * Math.sin(t * freq * 1.2 + i));
+                const leafCh = side > 0 ? "~" : "-";
+                const leafCol = lerpRgb(col, theme.kelpTip, 0.32);
+                plot(wx + leafDx, wy + 0.008, wz, leafCh, scaleRgb(leafCol, clamp(baseShade * 0.80 + rippleBoost * 0.35, 0.0, 1.0)), -0.11);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Layer 2: Marine Snow & Rising Micro-Bubbles
+    // -----------------------------------------------------------------------
+    class MarineSnowField {
+      constructor(rng) {
+        this.motes = [];
+        for (let i = 0; i < 48; i++) {
+          this.motes.push([
+            rng.uniform(-1.08, 1.08),   // nx
+            rng.uniform(-1.05, 1.05),   // ny0
+            rng.uniform(-1.15, 0.88),   // z
+            rng.uniform(0.022, 0.068),  // fall speed (calm downward snow)
+            rng.uniform(0.0, TAU),      // sway phase
+            rng.uniform(0.32, 0.78),    // sway freq
+            rng.uniform(0.0, TAU),      // twinkle phase
+            rng.uniform(0.9, 2.2),      // twinkle speed
+            i % 3 === 0,                // alt color
+          ]);
+        }
+      }
+
+      render(t, visHalfX, visHalfY, lurePos, theme, ripples, plot) {
+        const fadeIn = smoothstep(t / 1.8);
+        if (fadeIn <= 0.02) return;
+        const ySpan = visHalfY * 2.12;
+        const yMin = -visHalfY * 1.04;
+        const [lx, ly, lz] = lurePos;
+
+        for (let i = 0; i < this.motes.length; i++) {
+          const [nx, ny0, wz, spd, sPh, sFreq, tPh, tSpd, alt] = this.motes[i];
+          // Slow descending marine snow with gentle horizontal drift
+          const yOff = posMod((ny0 * visHalfY) - yMin - t * spd, ySpan);
+          const wy = yMin + yOff;
+          const yn = yOff / ySpan;
+          const edgeFade = smoothstep(yn / 0.12) * smoothstep((1.0 - yn) / 0.12);
+
+          const wx = nx * visHalfX + 0.09 * Math.sin(t * sFreq + sPh) + 0.03 * Math.cos(t * 0.22 + i);
+          const depthAtten = clamp(0.45 + (wz + 1.15) * 0.30, 0.38, 0.98);
+          const twinkle = 0.34 + 0.66 * Math.pow(0.5 + 0.5 * Math.sin(t * tSpd + tPh), 1.8);
+
+          // Local wake from expanding ripples & proximity to hero lanternfish lure
+          const rippleGlow = sampleRippleGlow(wx, wy, wz, t, ripples);
+          const dLure = Math.hypot(wx - lx, wy - ly, (wz - lz) * 0.8);
+          const lureGlow = Math.exp(-(dLure * dLure) / 0.28) * 0.68;
+
+          const energy = clamp((twinkle * depthAtten * 0.72 + rippleGlow * 0.95 + lureGlow) * fadeIn * edgeFade, 0.0, 1.15);
+          if (energy < 0.14) continue;
+
+          let col = alt ? theme.snowB : theme.snowA;
+          const wake = clamp(rippleGlow + lureGlow, 0.0, 1.0);
+          if (wake > 0.08) {
+            col = lerpRgb(col, theme.lurePeak, wake * 0.78);
+          }
+
+          const ch = energy > 0.86 ? "*" : (energy > 0.62 ? "+" : (energy > 0.36 ? "·" : "."));
+          plot(wx, wy, wz, ch, scaleRgb(col, Math.min(1.0, energy)));
+        }
+      }
+    }
+
+    class RisingMicroBubbles {
+      constructor(rng) {
+        this.bubbles = [];
+        for (let i = 0; i < 18; i++) {
+          this.bubbles.push([
+            rng.uniform(-0.98, 0.98),   // nx
+            rng.uniform(-1.0, 1.0),     // ny0
+            rng.uniform(-0.78, 0.55),   // z
+            rng.uniform(0.085, 0.175),  // rise speed
+            rng.uniform(0.0, TAU),      // wobble phase
+            rng.uniform(1.1, 2.2),      // wobble freq
+            rng.choice(["o", "°", "·", "."]),
+          ]);
+        }
+      }
+
+      render(t, visHalfX, visHalfY, theme, ripples, plot) {
+        const fadeIn = smoothstep((t - 0.4) / 1.6);
+        if (fadeIn <= 0.02) return;
+        const yMin = -visHalfY * 0.96;
+        const ySpan = visHalfY * 2.02;
+
+        for (let i = 0; i < this.bubbles.length; i++) {
+          const [nx, ny0, bz, spd, ph, freq, ch] = this.bubbles[i];
+          const yOff = posMod((ny0 * visHalfY) - yMin + t * spd, ySpan);
+          const wy = yMin + yOff;
+          const yn = yOff / ySpan;
+          const fade = smoothstep(yn / 0.14) * smoothstep((1.0 - yn) / 0.14) * fadeIn;
+          if (fade <= 0.08) continue;
+
+          const wx = nx * visHalfX + 0.048 * Math.sin(t * freq + ph);
+          const wz = bz + 0.032 * Math.cos(t * freq * 0.82 + ph);
+          const rippleGlow = sampleRippleGlow(wx, wy, wz, t, ripples);
+          const col = rippleGlow > 0.05
+            ? lerpRgb(theme.bubbleCol, theme.lurePeak, clamp(rippleGlow * 0.72, 0.0, 0.85))
+            : theme.bubbleCol;
+          const bright = clamp(fade * 0.72 + rippleGlow * 0.45, 0.0, 1.0);
+          plot(wx, wy, wz, rippleGlow > 0.42 ? "°" : ch, scaleRgb(col, bright));
+        }
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Layer 3: Deep-Sea Fish Schools Orbiting on Calm 3D Ellipses
+    // -----------------------------------------------------------------------
+    class EllipticalFishSchools {
+      constructor(rng) {
+        // 3 calm schools at staggered heights, depths, speeds & orbital directions
+        // [nyCenter, rxFactor, ryAmp, rzAmp, zCenter, angSpeed, phase0, count, sleek]
+        const defs = [
+          [ 0.52, 0.78, 0.09, 0.66, -0.35,  0.21, 0.4, 5, false],
+          [-0.36, 0.86, 0.10, 0.74, -0.48, -0.17, 2.7, 5, false],
+          [ 0.24, 0.92, 0.12, 0.88, -0.72,  0.14, 4.9, 4, true],
+        ];
+
+        this.schools = defs.map(([nyC, rxF, ryA, rzA, zC, spd, ph0, count, sleek]) => {
+          const members = [];
+          for (let i = 0; i < count; i++) {
+            const angLag = -Math.sign(spd) * (i * 0.15 + rng.uniform(-0.025, 0.025));
+            const rOffset = rng.uniform(-0.09, 0.09);
+            const yOffset = ((i & 1) === 0 ? 1 : -1) * (0.045 * (((i + 1) / 2) | 0)) + rng.uniform(-0.02, 0.02);
+            const wagPh = rng.uniform(0.0, TAU);
+            members.push([angLag, rOffset, yOffset, wagPh]);
+          }
+          return { nyC, rxF, ryA, rzA, zC, spd, ph0, sleek, members };
+        });
+      }
+
+      render(t, visHalfX, visHalfY, theme, ripples, project, width, height, chars, colors, zbuf) {
+        const fadeIn = smoothstep((t - 0.5) / 1.8);
+        if (fadeIn <= 0.03) return;
+
+        for (let sIdx = 0; sIdx < this.schools.length; sIdx++) {
+          const sc = this.schools[sIdx];
+          const rxBase = clamp(visHalfX * sc.rxF, 0.72, 1.82);
+          const cyBase = sc.nyC * visHalfY * 0.82;
+
+          for (let mIdx = 0; mIdx < sc.members.length; mIdx++) {
+            const [angLag, rOff, yOff, wagPh] = sc.members[mIdx];
+            const ang = sc.ph0 + t * sc.spd + angLag;
+            const rx = rxBase + rOff;
+            const rz = sc.rzA + rOff * 0.6;
+
+            let wx = Math.cos(ang) * rx;
+            let wy = cyBase + yOff + Math.sin(ang) * sc.ryA + 0.032 * Math.sin(t * 1.15 + wagPh);
+            let wz = sc.zC + Math.sin(ang) * rz;
+
+            // Gentle radial parting when a bioluminescent ripple passes nearby
+            let rippleBoost = 0.0;
+            for (let r = 0; r < ripples.length; r++) {
+              const rp = ripples[r];
+              const age = t - rp.t0;
+              if (age < 0.0 || age > rp.dur) continue;
+              const p = age / rp.dur;
+              const ringR = rp.maxR * Math.pow(p, 0.72);
+              const dx = wx - rp.x;
+              const dy = wy - rp.y;
+              const d = Math.hypot(dx, dy);
+              const band = Math.exp(-Math.pow((d - ringR) / 0.28, 2.0));
+              const env = smoothstep(age / 0.14) * (1.0 - smoothstep((p - 0.35) / 0.65));
+              const wake = band * env;
+              if (wake > 0.02) {
+                const invD = d > 0.001 ? 1.0 / d : 0.0;
+                wx += dx * invD * wake * 0.18;
+                wy += dy * invD * wake * 0.14;
+                rippleBoost = Math.max(rippleBoost, wake);
+              }
+            }
+
+            // Compute projected travel direction so head/tail always face motion cleanly
+            const dAng = sc.spd * 0.04;
+            const wxNext = Math.cos(ang + dAng) * rx;
+            const wzNext = sc.zC + Math.sin(ang + dAng) * rz;
+
+            const [fcol, frow, frz] = project(wx, wy, wz);
+            const [ncol] = project(wxNext, wy, wzNext);
+            const facingRight = ncol >= fcol;
+
+            // Depth-based fade (far half of ellipse fades into deeper indigo)
+            const depthNorm = clamp((frz + 1.35) / 2.25, 0.0, 1.0);
+            const vis = fadeIn * lerp(0.46, 0.96, depthNorm);
+            const bodyBase = lerpRgb(theme.fishDeep, theme.fishMid, depthNorm);
+            const bodyCol = scaleRgb(
+              rippleBoost > 0.05 ? lerpRgb(bodyBase, theme.rippleCol, clamp(rippleBoost * 0.55, 0.0, 0.70)) : bodyBase,
+              clamp(vis + rippleBoost * 0.25, 0.0, 1.0)
+            );
+            const eyeCol = scaleRgb(
+              rippleBoost > 0.05 ? lerpRgb(theme.fishEye, theme.lurePeak, clamp(rippleBoost * 0.65, 0.0, 0.85)) : theme.fishEye,
+              clamp(vis * 1.15 + rippleBoost * 0.35, 0.0, 1.0)
+            );
+
+            const wag = Math.sin(t * (3.6 + 2.4 * rippleBoost) + wagPh);
+            const zDraw = frz - 0.04;
+            let glyphs;
+            if (facingRight) {
+              const tailCh = wag > 0.0 ? ">" : "}";
+              if (sc.sleek) {
+                glyphs = [[-2, tailCh, bodyCol], [-1, "-", bodyCol], [0, "=", bodyCol], [1, "°", eyeCol], [2, ">", bodyCol]];
+              } else {
+                glyphs = [[-1, tailCh, bodyCol], [0, "<", bodyCol], [1, "°", eyeCol], [2, ">", bodyCol]];
+              }
+            } else {
+              const tailCh = wag > 0.0 ? "<" : "{";
+              if (sc.sleek) {
+                glyphs = [[-2, "<", bodyCol], [-1, "°", eyeCol], [0, "=", bodyCol], [1, "-", bodyCol], [2, tailCh, bodyCol]];
+              } else {
+                glyphs = [[-2, "<", bodyCol], [-1, "°", eyeCol], [0, ">", bodyCol], [1, tailCh, bodyCol]];
+              }
+            }
+
+            for (let g = 0; g < glyphs.length; g++) {
+              const [dc, gch, gcol] = glyphs[g];
+              const ci = fcol + dc;
+              if (ci >= 0 && ci < width && frow >= 0 && frow < height) {
+                const idx = frow * width + ci;
+                if (zDraw > zbuf[idx]) {
+                  zbuf[idx] = zDraw;
+                  chars[idx] = gch;
+                  colors[idx] = gcol;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Layer 4: Bioluminescent Hero Creature — Sleek Abyssal Lanternfish
+    // -----------------------------------------------------------------------
+    function buildLanternfishGeometry() {
+      // Parametric fusiform body surface: u in [0 (snout) .. 1 (tail peduncle)], theta in [0..TAU]
+      const bodyPts = [];
+      const uSteps = 34;
+      for (let iu = 0; iu < uSteps; iu++) {
+        const u = (iu + 0.30) / uSteps;
+        // Hydrodynamic lanternfish profile: sleek snout, graceful mid-body, slender tail taper
+        const profile = Math.sin(Math.PI * Math.pow(u, 0.76));
+        const ry = 0.215 * Math.pow(profile, 0.88) * (1.0 - 0.15 * u) + 0.022 * (1.0 - 0.55 * u);
+        const rz = 0.122 * Math.pow(profile, 0.92) * (1.0 - 0.12 * u) + 0.015;
+        const xLocal = lerp(0.50, -0.56, u);
+        const yCenter = 0.024 * Math.sin(u * Math.PI) - 0.012 * u;
+        const ringN = Math.max(14, Math.round(14 + 30 * profile));
+        for (let it = 0; it < ringN; it++) {
+          const theta = (it / ringN) * TAU + (iu & 1) * (TAU / (ringN * 2.0));
+          const ct = Math.cos(theta);
+          const st = Math.sin(theta);
+          bodyPts.push([u, xLocal, yCenter, ry, rz, ct, st]);
+        }
+      }
+
+      // Photophores: signature luminous organs along lower flank (both left & right sides)
+      const photophores = [];
+      const photoCount = 7;
+      for (let i = 0; i < photoCount; i++) {
+        const u = lerp(0.18, 0.80, i / (photoCount - 1));
+        const profile = Math.sin(Math.PI * Math.pow(u, 0.76));
+        const ry = 0.215 * Math.pow(profile, 0.88) * (1.0 - 0.15 * u) + 0.022 * (1.0 - 0.55 * u);
+        const rz = 0.122 * Math.pow(profile, 0.92) * (1.0 - 0.12 * u) + 0.015;
+        const xLocal = lerp(0.50, -0.56, u);
+        const yLocal = -ry * 0.54 + 0.024 * Math.sin(u * Math.PI) - 0.012 * u;
+        const zOff = rz * 0.98;
+        photophores.push([u, xLocal, yLocal, zOff, i / photoCount]);
+        photophores.push([u, xLocal, yLocal, -zOff, i / photoCount]);
+      }
+
+      return { bodyPts, photophores };
+    }
+
+    function heroMotionState(t, visHalfX, visHalfY, ripples) {
+      // Calm serene figure-eight abyssal glide centered gently in viewport
+      const fadeIn = smoothstep(t / 1.9);
+      const maxX = Math.min(0.24, visHalfX * 0.20);
+      const maxY = Math.min(0.14, visHalfY * 0.12);
+
+      const gx = maxX * Math.sin(t * 0.34);
+      const gy = visHalfY * 0.08 + maxY * Math.sin(t * 0.68 + 0.4) - 0.35 * (1.0 - fadeIn);
+      const gz = 0.16 * Math.cos(t * 0.34);
+
+      // Gentle yaw/pitch/roll following glide tangent
+      const bankYaw = 0.18 * Math.cos(t * 0.34);
+      const pitch = 0.085 * Math.cos(t * 0.68 + 0.4);
+      const roll = -0.065 * Math.sin(t * 0.34);
+
+      // Aggregate gentle lure pulse boost from active ripples
+      let lureBoost = 0.0;
+      for (let i = 0; i < ripples.length; i++) {
+        const age = t - ripples[i].t0;
+        if (age >= 0.0 && age < ripples[i].dur) {
+          const b = smoothstep(age / 0.18) * (1.0 - smoothstep((age - 0.45) / (ripples[i].dur - 0.45)));
+          if (b > lureBoost) lureBoost = b;
+        }
+      }
+
+      return { gx, gy, gz, bankYaw, pitch, roll, fadeIn, lureBoost };
+    }
+
+    // -----------------------------------------------------------------------
+    // Layer 5: Expanding Bioluminescent Ripple Wave
+    // -----------------------------------------------------------------------
+    function sampleRippleGlow(wx, wy, wz, t, ripples) {
+      if (!ripples.length) return 0.0;
+      let best = 0.0;
+      for (let i = 0; i < ripples.length; i++) {
+        const rp = ripples[i];
+        const age = t - rp.t0;
+        if (age < 0.0 || age >= rp.dur) continue;
+        const p = age / rp.dur;
+        const ringR = rp.maxR * Math.pow(p, 0.72);
+        const dist = Math.hypot(wx - rp.x, wy - rp.y, (wz - rp.z) * 0.45);
+        const thickness = 0.16 + 0.12 * p;
+        const band = Math.exp(-Math.pow((dist - ringR) / thickness, 2.0));
+        const env = smoothstep(age / 0.12) * (1.0 - smoothstep((p - 0.25) / 0.75));
+        const g = band * env;
+        if (g > best) best = g;
+      }
+      return best;
+    }
+
+    function renderRipples(t, theme, ripples, plot) {
+      if (!ripples.length) return;
+      for (let rIdx = 0; rIdx < ripples.length; rIdx++) {
+        const rp = ripples[rIdx];
+        const age = t - rp.t0;
+        if (age < 0.0 || age >= rp.dur) continue;
+        const p = age / rp.dur;
+        const env = smoothstep(age / 0.10) * (1.0 - smoothstep((p - 0.20) / 0.80));
+        if (env <= 0.04) continue;
+
+        // Primary outer ring + delicate trailing inner echo ring
+        const rings = [
+          [rp.maxR * Math.pow(p, 0.72), 1.0],
+          [rp.maxR * Math.pow(Math.max(0.0, p - 0.10), 0.74), 0.52],
+        ];
+        for (let k = 0; k < rings.length; k++) {
+          const [rad, weight] = rings[k];
+          if (rad < 0.04) continue;
+          const samples = Math.max(24, Math.min(88, Math.round(rad * 44)));
+          for (let i = 0; i < samples; i++) {
+            const ang = (i / samples) * TAU + rp.seed + k * 0.35;
+            const shimmer = 0.45 + 0.55 * Math.sin(ang * 5.0 - t * 4.5 + rp.seed);
+            const strength = env * weight * shimmer;
+            if (strength < 0.14) continue;
+
+            const wx = rp.x + Math.cos(ang) * rad;
+            const wy = rp.y + Math.sin(ang) * rad * 0.78;
+            const wz = rp.z + Math.sin(ang * 2.0 + t * 1.4) * 0.08;
+
+            const ch = strength > 0.74 ? "*" : (strength > 0.50 ? "+" : (strength > 0.30 ? "~" : (strength > 0.20 ? "·" : ".")));
+            const col = lerpRgb(theme.rippleCol, theme.lurePeak, clamp(strength * 0.85, 0.0, 1.0));
+            plot(wx, wy, wz, ch, scaleRgb(col, clamp(strength * 1.05, 0.0, 1.0)), 0.14);
+          }
+        }
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Main 3D ASCII Deep Sea Scene
+    // -----------------------------------------------------------------------
+    class DeepSeaScene {
+      constructor(rawMessage, theme, showHud, showRays, embedMode) {
+        this.embedMode = Boolean(embedMode);
+        this.messages = rawMessage
+          ? rawMessage.split("|").map((s) => formatCaptionPhrase(s)).filter(Boolean)
+          : [];
+        this.showRays = Boolean(showRays);
+
+        const tIdx = THEME_ORDER.indexOf(theme);
+        this.themeIdx = tIdx >= 0 ? tIdx : (this.embedMode ? 0 : 1);
+        this._prevTheme = THEMES[this.themeName];
+        this._themeBlendStart = -10.0;
+        this._themeBlendDur = 0.65;
+
+        this.showHud = this.embedMode ? false : Boolean(showHud);
+        this._hudAlpha = this.showHud ? 1.0 : 0.0;
+        this.autoOrbit = true;
+        this.userYawTarget = 0.0;
+        this.userYaw = 0.0;
+        this._lastT = null;
+        this.ripples = [];
+        this._statusText = "";
+        this._statusUntil = -1.0;
+
+        this.rng = makeRng(209);
+        this.floorAndKelp = new AbyssalFloorAndKelp(this.rng);
+        this.snow = new MarineSnowField(this.rng);
+        this.bubbles = new RisingMicroBubbles(this.rng);
+        this.schools = new EllipticalFishSchools(this.rng);
+        this.heroGeo = buildLanternfishGeometry();
+
+        // Last known projection parameters for accurate click -> world ripple mapping
+        this._lastProj = { cx: 50, cy: 22, scale: 24, scaleY: 12, camYaw: 0, camPitch: 0, lureWorld: [0.65, 0.12, 0] };
+
+        this._bufSize = 0;
+        this._chars = [];
+        this._colors = [];
+        this._zbuf = new Float32Array(0);
+      }
+
+      get themeName() {
+        return THEME_ORDER[this.themeIdx];
+      }
+
+      _currentTheme(t) {
+        const target = THEMES[this.themeName];
+        const blend = smoothstep((t - this._themeBlendStart) / this._themeBlendDur);
+        return lerpTheme(this._prevTheme, target, blend);
+      }
+
+      _notify(text, t, dur = 2.0) {
+        if (this.embedMode) return;
+        this._statusText = text;
+        this._statusUntil = t + dur;
+      }
+
+      cycleTheme(t) {
+        this._prevTheme = this._currentTheme(t);
+        this.themeIdx = (this.themeIdx + 1) % THEME_ORDER.length;
+        this._themeBlendStart = t;
+        this._notify(`theme: ${this.themeName}`, t);
+      }
+
+      triggerRipple(t, worldPos = null) {
+        const pos = worldPos || this._lastProj.lureWorld || [0.5, 0.1, 0.0];
+        this.ripples.push({
+          t0: t,
+          dur: 3.1,
+          maxR: 1.55,
+          x: pos[0],
+          y: pos[1],
+          z: pos[2] || 0.0,
+          seed: (t * 7.31) % TAU,
+        });
+        if (this.ripples.length > 6) this.ripples.shift();
+        this._notify("bioluminescent ripple ~", t, 1.5);
+      }
+
+      screenToWorld(gridCol, gridRow) {
+        const p = this._lastProj;
+        const rx = (gridCol - p.cx) / Math.max(1.0, p.scale);
+        const ry = (p.cy - gridRow) / Math.max(1.0, p.scaleY);
+        // Unrotate camera yaw onto z = 0 plane
+        const cyaw = Math.cos(p.camYaw);
+        const syaw = Math.sin(p.camYaw);
+        return [rx * cyaw, ry, rx * syaw];
+      }
+
+      nudgeYaw(delta, t) {
+        const lim = this.embedMode ? 0.58 : Math.PI;
+        this.userYawTarget = clamp(this.userYawTarget + delta, -lim, lim);
+        const deg = Math.round((this.userYawTarget * 180) / Math.PI);
+        this._notify(`angle ${deg >= 0 ? "+" : ""}${deg} deg`, t, 1.4);
+      }
+
+      toggleOrbit(t) {
+        if (Math.abs(this.userYawTarget) > 0.05) {
+          this.userYawTarget = 0.0;
+          this.autoOrbit = true;
+          this._notify("camera recentered", t, 1.5);
+        } else {
+          this.autoOrbit = !this.autoOrbit;
+          this._notify(this.autoOrbit ? "orbit on" : "orbit paused", t, 1.5);
+        }
+      }
+
+      toggleHud(t) {
+        if (this.embedMode) return;
+        this.showHud = !this.showHud;
+        if (this.showHud) this._notify("hud on", t, 1.2);
+        syncControlButtons();
+      }
+
+      resetState() {
+        this.ripples = [];
+        this._themeBlendStart = -10.0;
+        this._prevTheme = THEMES[this.themeName];
+        this._lastT = null;
+        this._statusUntil = -1.0;
+      }
+
+      _activeCaption(t) {
+        if (!this.messages.length || t < 3.2) return ["", 0.0, 0];
+        const elapsed = t - 3.2;
+        if (this.messages.length === 1) {
+          const msg = this.messages[0];
+          return [msg, smoothstep(elapsed / 1.5), ((msg.length * smoothstep(elapsed / 1.35)) | 0) + 1];
+        }
+        const msgPeriod = 6.4;
+        const idx = Math.floor(elapsed / msgPeriod) % this.messages.length;
+        const localT = elapsed - Math.floor(elapsed / msgPeriod) * msgPeriod;
+        const msg = this.messages[idx];
+        const vis = smoothstep(localT / 1.05) * (1.0 - smoothstep((localT - 5.2) / 0.90));
+        return [msg, vis, ((msg.length * smoothstep(localT / 1.25)) | 0) + 1];
+      }
+
+      renderToBuffer(t, width, height, cellAspect) {
+        const dt = (this._lastT === null || t < this._lastT) ? (1.0 / 60.0) : clamp(t - this._lastT, 0.001, 0.25);
+        this._lastT = t;
+
+        this.userYaw = lerp(this.userYaw, this.userYawTarget, 1.0 - Math.exp(-dt * 7.5));
+        this._hudAlpha = lerp(this._hudAlpha, this.showHud ? 1.0 : 0.0, 1.0 - Math.exp(-dt * 10.0));
+        if (this.ripples.length) {
+          this.ripples = this.ripples.filter((rp) => (t - rp.t0) < rp.dur + 0.15);
+        }
+
+        const theme = this._currentTheme(t);
+        const size = width * height;
+        if (this._bufSize !== size) {
+          this._bufSize = size;
+          this._chars = new Array(size);
+          this._colors = new Array(size);
+          this._zbuf = new Float32Array(size);
+        }
+        const chars = this._chars;
+        const colors = this._colors;
+        const zbuf = this._zbuf;
+        for (let i = 0; i < size; i++) {
+          chars[i] = " ";
+          zbuf[i] = -1e9;
+        }
+
+        // Aspect-adaptive projection: works smoothly in portrait sidebars & wide displays
+        const scaleH = (height - 2) / (2.38 * cellAspect);
+        const scaleW = (width - 2) / 2.24;
+        const scale = Math.max(7.5, Math.min(scaleH, scaleW));
+        const scaleY = scale * cellAspect;
+        const cx = width * 0.50;
+        const cy = height * 0.48;
+        const visHalfX = (width * 0.50) / scale;
+        const visHalfY = (height * 0.50) / scaleY;
+
+        const orbitFade = this.autoOrbit ? smoothstep(t / 2.2) : 0.0;
+        const autoYaw = (this.embedMode ? 0.14 : 0.20) * Math.sin(t * 0.22) * orbitFade;
+        const camYaw = autoYaw + this.userYaw;
+        const camPitch = 0.052 * Math.sin(t * 0.19 + 0.7) * orbitFade;
+        const cyaw = Math.cos(camYaw), syaw = Math.sin(camYaw);
+        const cpitch = Math.cos(camPitch), spitch = Math.sin(camPitch);
+
+        // Rotate light into camera-consistent world frame
+        const _ltx = LIGHT[0];
+        const _lty = LIGHT[1] * cpitch + LIGHT[2] * spitch;
+        const _ltz = -LIGHT[1] * spitch + LIGHT[2] * cpitch;
+        const lx = _ltx * cyaw - _ltz * syaw;
+        const ly = _lty;
+        const lz = _ltx * syaw + _ltz * cyaw;
+
+        const project = (wx, wy, wz) => {
+          const rx = wx * cyaw + wz * syaw;
+          const tz = -wx * syaw + wz * cyaw;
+          const ry = wy * cpitch - tz * spitch;
+          const rz = wy * spitch + tz * cpitch;
+          const rzC = rz < -1.8 ? -1.8 : (rz > 1.8 ? 1.8 : rz);
+          const persp = 1.0 / (1.0 - rzC * 0.082);
+          return [
+            (cx + rx * persp * scale + 0.5) | 0,
+            (cy - ry * persp * scaleY + 0.5) | 0,
+            rz,
+          ];
+        };
+
+        const plot = (wx, wy, wz, ch, col, zBias = 0.0) => {
+          const [scol, srow, rz] = project(wx, wy, wz);
+          if (scol >= 0 && scol < width && srow >= 0 && srow < height) {
+            const idx = srow * width + scol;
+            const zVal = rz + zBias;
+            if (zVal > zbuf[idx]) {
+              zbuf[idx] = zVal;
+              chars[idx] = ch;
+              colors[idx] = col;
+            }
+          }
+        };
+
+        // -------------------------------------------------------------------
+        // Layer 4: Bioluminescent Hero Lanternfish (rendered first for z-buffer)
+        // -------------------------------------------------------------------
+        const hero = heroMotionState(t, visHalfX, visHalfY, this.ripples);
+        const heroScale = clamp(Math.min(visHalfX * 0.72, visHalfY * 0.78), 0.62, 1.04);
+        const cby = Math.cos(hero.bankYaw), sby = Math.sin(hero.bankYaw);
+        const cbp = Math.cos(hero.pitch), sbp = Math.sin(hero.pitch);
+        const cbr = Math.cos(hero.roll), sbr = Math.sin(hero.roll);
+
+        const toHeroWorld = (bx, by, bz) => {
+          // Apply local scale + roll -> pitch -> yaw -> translation
+          const sx = bx * heroScale;
+          const sy = by * heroScale;
+          const sz = bz * heroScale;
+          const y1 = sy * cbr - sz * sbr;
+          const z1 = sy * sbr + sz * cbr;
+          const x2 = sx * cbp - y1 * sbp;
+          const y2 = sx * sbp + y1 * cbp;
+          const x3 = x2 * cby + z1 * sby;
+          const z3 = -x2 * sby + z1 * cby;
+          return [x3 + hero.gx, y2 + hero.gy, z3 + hero.gz];
+        };
+
+        const swimWave = (u) => {
+          const amp = (0.02 + 0.11 * Math.pow(clamp(u, 0.0, 1.35), 1.65)) * (1.0 + 0.28 * hero.lureBoost);
+          return amp * Math.sin(t * 2.55 - u * 4.35);
+        };
+
+        // Compute world position of the glowing lure bulb first (for local lighting + Space ripple)
+        const lureBob = 0.025 * Math.sin(t * 2.3 + 0.6);
+        const lureLoc = [0.76, 0.12 + lureBob, swimWave(0.0) * 0.35 + 0.02 * Math.cos(t * 1.9)];
+        const lureWorld = toHeroWorld(lureLoc[0], lureLoc[1], lureLoc[2]);
+        const lurePulse = 0.76 + 0.24 * Math.sin(t * 2.4) + 0.42 * hero.lureBoost;
+
+        this._lastProj = { cx, cy, scale, scaleY, camYaw, camPitch, lureWorld };
+
+        if (hero.fadeIn > 0.03) {
+          const bodyRampMax = BODY_RAMP.length - 1;
+          const finRampMax = FIN_RAMP.length - 1;
+          const bodyPts = this.heroGeo.bodyPts;
+
+          // 4a. Sculpted 3D Fusiform Body
+          for (let i = 0; i < bodyPts.length; i++) {
+            const [u, xLoc, yC, ry, rz, ct, st] = bodyPts[i];
+            const wzOff = swimWave(u);
+            const bx = xLoc;
+            const by = yC + ry * st;
+            const bz = rz * ct + wzOff;
+            const [wx, wy, wz] = toHeroWorld(bx, by, bz);
+
+            const [scol, srow, rzCam] = project(wx, wy, wz);
+            if (scol < 0 || scol >= width || srow < 0 || srow >= height) continue;
+
+            // Approximate outward surface normal in local -> world -> camera space
+            const nxLoc = (0.42 - u) * 0.55;
+            const nyLoc = st / Math.max(0.04, ry) * 0.18;
+            const nzLoc = ct / Math.max(0.04, rz) * 0.14;
+            const nLen = Math.hypot(nxLoc, nyLoc, nzLoc) || 1.0;
+            const nnx = nxLoc / nLen, nny = nyLoc / nLen, nnz = nzLoc / nLen;
+
+            // Transform normal through hero yaw + camera view for crisp Fresnel rim
+            const nxW = nnx * cby + nnz * sby;
+            const nyW = nny;
+            const nzW = -nnx * sby + nnz * cby;
+
+            const tzN = -nxW * syaw + nzW * cyaw;
+            const nzCam = nyW * spitch + tzN * cpitch;
+            if (nzCam < -0.18) continue;
+
+            const idx = srow * width + scol;
+            if (rzCam <= zbuf[idx]) continue;
+
+            const ndotl = Math.max(0.0, nxW * lx + nyW * ly + nzW * lz);
+            const fresnel = Math.pow(1.0 - clamp(Math.abs(nzCam), 0.0, 1.0), 1.75);
+
+            // Subtle warm/cool light cast from the hanging lure onto the brow & snout
+            const dLure = Math.hypot(bx - lureLoc[0], by - lureLoc[1], bz - lureLoc[2]);
+            const lureCast = Math.exp(-(dLure * dLure) / 0.16) * 0.46 * lurePulse;
+
+            let lum = 0.18 + 0.34 * ndotl + 0.48 * fresnel + lureCast;
+            lum = clamp(lum, 0.10, 1.0);
+
+            const col = lum < 0.45
+              ? lerpRgb(theme.heroDeep, theme.heroMid, lum / 0.45)
+              : (lum < 0.80
+                ? lerpRgb(theme.heroMid, theme.heroRim, (lum - 0.45) / 0.35)
+                : lerpRgb(theme.heroRim, theme.lurePeak, (lum - 0.80) / 0.20));
+
+            zbuf[idx] = rzCam;
+            chars[idx] = BODY_RAMP[(lum * bodyRampMax) | 0];
+            colors[idx] = scaleRgb(col, hero.fadeIn);
+          }
+
+          // 4b. Translucent Flowing Forked Caudal Tail Fin
+          for (let iu = 0; iu < 10; iu++) {
+            const s = iu / 9.0; // 0 at peduncle -> 1 at trailing tips
+            const bx = lerp(-0.54, -0.94, s);
+            const lat = swimWave(1.0 + s * 0.35);
+            const halfSpread = 0.035 + 0.25 * Math.pow(s, 0.86);
+            const forkNotch = s > 0.30 ? ((s - 0.30) / 0.70) * halfSpread * 0.56 : 0.0;
+            const raysV = 9;
+            for (let iv = 0; iv < raysV; iv++) {
+              const v = (iv / (raysV - 1)) * 2.0 - 1.0; // -1..+1
+              const by = v * halfSpread;
+              if (Math.abs(by) < forkNotch) continue; // graceful swallowtail fork!
+              const bz = lat + 0.025 * Math.sin(s * 6.0 + v * 2.2 - t * 3.0);
+              const [wx, wy, wz] = toHeroWorld(bx, by, bz);
+              const edgeBoost = Math.abs(v) > 0.72 ? 0.26 : 0.0;
+              const lum = clamp((0.30 + edgeBoost + 0.22 * (1.0 - s)) * (1.0 - 0.35 * s) + 0.20 * hero.lureBoost, 0.14, 0.96);
+              const col = lerpRgb(theme.heroDeep, theme.heroFin, lum);
+              let ch;
+              if (s > 0.82) ch = Math.abs(v) > 0.65 ? (v > 0 ? "/" : "\\") : "·";
+              else if (Math.abs(v) > 0.75) ch = v > 0 ? "/" : "\\";
+              else ch = FIN_RAMP[(lum * finRampMax) | 0];
+              plot(wx, wy, wz, ch, scaleRgb(col, hero.fadeIn * 0.90), -0.01);
+            }
+          }
+
+          // 4c. Sweeping Dorsal & Ventral Fins
+          for (let i = 0; i < 12; i++) {
+            const s = i / 11.0;
+            const u = lerp(0.26, 0.74, s);
+            const xBase = lerp(0.50, -0.56, u);
+            const arch = Math.sin(s * Math.PI);
+            const profile = Math.sin(Math.PI * Math.pow(u, 0.76));
+            const ry = 0.215 * Math.pow(profile, 0.88) * (1.0 - 0.16 * u) + 0.018 * (1.0 - u);
+            const lat = swimWave(u);
+
+            // Dorsal fin ribbons
+            for (let hStep = 1; hStep <= 3; hStep++) {
+              const hf = hStep / 3.0;
+              const bx = xBase - hf * 0.11;
+              const by = ry + 0.02 + arch * hf * 0.14;
+              const bz = lat + 0.018 * Math.sin(t * 2.8 - s * 3.2) * hf;
+              const [wx, wy, wz] = toHeroWorld(bx, by, bz);
+              const lum = clamp(0.32 + 0.38 * (1.0 - hf * 0.45) + 0.18 * hero.lureBoost, 0.15, 0.95);
+              const col = lerpRgb(theme.heroMid, theme.heroRim, lum);
+              const ch = hStep === 3 ? (s < 0.5 ? "/" : "~") : ":";
+              plot(wx, wy, wz, ch, scaleRgb(col, hero.fadeIn * 0.84), -0.01);
+            }
+
+            // Delicate lower anal/pelvic fin on rear half
+            if (s > 0.35 && s < 0.88) {
+              const vs = (s - 0.35) / 0.53;
+              const vArch = Math.sin(vs * Math.PI);
+              for (let hStep = 1; hStep <= 2; hStep++) {
+                const hf = hStep / 2.0;
+                const bx = xBase - hf * 0.09;
+                const by = -ry - 0.015 - vArch * hf * 0.095;
+                const bz = lat + 0.016 * Math.cos(t * 2.6 - s * 2.8) * hf;
+                const [wx, wy, wz] = toHeroWorld(bx, by, bz);
+                const col = lerpRgb(theme.heroDeep, theme.heroFin, 0.65);
+                plot(wx, wy, wz, hStep === 2 ? "\\" : "·", scaleRgb(col, hero.fadeIn * 0.78), -0.01);
+              }
+            }
+          }
+
+          // 4d. Feathering Pectoral Side Fins (left & right)
+          for (const side of [-1.0, 1.0]) {
+            const flutter = Math.sin(t * 2.2 + (side > 0 ? 0.0 : 0.8));
+            for (let i = 0; i < 6; i++) {
+              const s = (i + 1) / 6.0;
+              const bx = 0.16 - s * 0.22;
+              const by = -0.06 - s * 0.08 + 0.022 * flutter * s;
+              const bz = side * (0.10 + s * 0.16) + swimWave(0.32);
+              const [wx, wy, wz] = toHeroWorld(bx, by, bz);
+              const col = lerpRgb(theme.heroMid, theme.heroRim, 0.45 + 0.35 * (1.0 - s));
+              plot(wx, wy, wz, s > 0.72 ? "·" : "~", scaleRgb(col, hero.fadeIn * 0.82), 0.02);
+            }
+          }
+
+          // 4e. Luminous Eye & Signature Lateral Photophores (travelling gentle pulse)
+          const photoWavePos = posMod(t * 0.38, 1.35);
+          const photophores = this.heroGeo.photophores;
+          for (let i = 0; i < photophores.length; i++) {
+            const [u, px, py, pz, frac] = photophores[i];
+            const [wx, wy, wz] = toHeroWorld(px, py, pz + swimWave(u));
+            const dw = frac - photoWavePos;
+            const shimmer = Math.exp(-(dw * dw) / 0.045);
+            const glow = clamp(0.45 + 0.55 * shimmer + 0.45 * hero.lureBoost, 0.25, 1.0);
+            const col = lerpRgb(theme.lureGlow, theme.lurePeak, glow);
+            const ch = glow > 0.80 ? "*" : (glow > 0.55 ? "°" : "·");
+            plot(wx, wy, wz, ch, scaleRgb(col, hero.fadeIn * glow), 0.07);
+          }
+
+          // Expressive pale-blue eye on both sides of head
+          for (const side of [-1.0, 1.0]) {
+            const [ex, ey, ez] = toHeroWorld(0.33, 0.045, side * 0.085 + swimWave(0.14));
+            const eyeCol = lerpRgb(theme.lureGlow, theme.lurePeak, 0.72);
+            plot(ex, ey, ez, "O", scaleRgb(eyeCol, hero.fadeIn), 0.09);
+          }
+
+          // 4f. Graceful Arching Illicium Stalk & Soft Glowing Lure (Esca)
+          const stalkSteps = 10;
+          for (let i = 0; i < stalkSteps; i++) {
+            const s = i / (stalkSteps - 1);
+            // Smooth quadratic Bezier arc from brow (0.36, 0.12) -> peak (0.62, 0.29) -> lure bulb
+            const p0x = 0.36, p0y = 0.11;
+            const p1x = 0.62, p1y = 0.30 + lureBob * 0.6;
+            const p2x = lureLoc[0], p2y = lureLoc[1];
+            const omt = 1.0 - s;
+            const bx = omt * omt * p0x + 2.0 * omt * s * p1x + s * s * p2x;
+            const by = omt * omt * p0y + 2.0 * omt * s * p1y + s * s * p2y;
+            const bz = lerp(swimWave(0.10), lureLoc[2], s);
+            const [wx, wy, wz] = toHeroWorld(bx, by, bz);
+            const ch = s < 0.35 ? "/" : (s < 0.68 ? "~" : "\\");
+            const col = lerpRgb(theme.heroRim, theme.lureGlow, s);
+            plot(wx, wy, wz, ch, scaleRgb(col, hero.fadeIn * (0.58 + 0.42 * s)), 0.08);
+          }
+
+          // Glowing lure core + soft halo motes
+          const coreCol = lerpRgb(theme.lureGlow, theme.lurePeak, clamp(0.65 + 0.35 * lurePulse, 0.0, 1.0));
+          plot(lureWorld[0], lureWorld[1], lureWorld[2], lurePulse > 1.05 ? "@" : "*", scaleRgb(coreCol, hero.fadeIn), 0.16);
+
+          const haloDirs = [
+            [ 0.06,  0.00, 0.00], [-0.06,  0.00, 0.00],
+            [ 0.00,  0.06, 0.00], [ 0.00, -0.06, 0.00],
+            [ 0.04,  0.04, 0.03], [-0.04, -0.04, -0.03],
+            [ 0.04, -0.04, 0.02], [-0.04,  0.04, -0.02],
+          ];
+          for (let h = 0; h < haloDirs.length; h++) {
+            const [hx, hy, hz] = haloDirs[h];
+            const distM = (0.72 + 0.38 * lurePulse) * heroScale;
+            const tw = 0.55 + 0.45 * Math.sin(t * 3.4 + h * 1.1);
+            const hGlow = clamp(0.45 * lurePulse * tw, 0.0, 0.95);
+            if (hGlow < 0.16) continue;
+            const hCh = (h < 4 && lurePulse > 0.95) ? "+" : "·";
+            plot(
+              lureWorld[0] + hx * distM,
+              lureWorld[1] + hy * distM,
+              lureWorld[2] + hz * distM,
+              hCh,
+              scaleRgb(theme.lureGlow, hero.fadeIn * hGlow),
+              0.12
+            );
+          }
+        }
+
+        // -------------------------------------------------------------------
+        // Layer 5: Expanding Bioluminescent Ripples
+        // -------------------------------------------------------------------
+        renderRipples(t, theme, this.ripples, plot);
+
+        // -------------------------------------------------------------------
+        // Layer 3: Deep-Sea Fish Schools on 3D Ellipses
+        // -------------------------------------------------------------------
+        this.schools.render(t, visHalfX, visHalfY, theme, this.ripples, project, width, height, chars, colors, zbuf);
+
+        // -------------------------------------------------------------------
+        // Layer 2: Marine Snow & Rising Micro-Bubbles
+        // -------------------------------------------------------------------
+        this.snow.render(t, visHalfX, visHalfY, lureWorld, theme, this.ripples, plot);
+        this.bubbles.render(t, visHalfX, visHalfY, theme, this.ripples, plot);
+
+        // -------------------------------------------------------------------
+        // Layer 1: Abyssal Seabed & Swaying Kelp Forest
+        // -------------------------------------------------------------------
+        this.floorAndKelp.render(t, visHalfX, visHalfY, theme, this.ripples, plot);
+
+        // -------------------------------------------------------------------
+        // Layer 0: Subtle Overhead Ocean Light Rays
+        // -------------------------------------------------------------------
+        if (this.showRays) {
+          drawLightRays(t, width, height, theme, this.embedMode, chars, colors, zbuf);
+        }
+
+        let letterCount = 0;
+        for (let i = 0; i < size; i++) {
+          if (chars[i] !== " ") letterCount++;
+        }
+
+        // -------------------------------------------------------------------
+        // Poetic Caption (standalone only)
+        // -------------------------------------------------------------------
+        if (!this.embedMode) {
+          const [msg, msgVis, reveal] = this._activeCaption(t);
+          if (msgVis > 0.03 && msg) {
+            const msgRow = Math.max(1, height - 3);
+            const startCol = Math.max(0, ((width - msg.length) / 2) | 0);
+            const captionCol = scaleRgb(lerpRgb(theme.lurePeak, theme.lureGlow, 0.35), msgVis);
+            const shown = Math.min(msg.length, reveal);
+            for (let i = 0; i < shown; i++) {
+              const ch = msg[i];
+              const colI = startCol + i;
+              if (colI >= 0 && colI < width && ch !== " ") {
+                const idx = msgRow * width + colI;
+                chars[idx] = ch;
+                colors[idx] = captionCol;
+              }
+            }
+          }
+        }
+
+        // -------------------------------------------------------------------
+        // Subtle Corner HUD (standalone only)
+        // -------------------------------------------------------------------
+        if (!this.embedMode && this._hudAlpha > 0.04) {
+          const writeText = (row, col, text, colRgb) => {
+            if (row < 0 || row >= height) return;
+            for (let i = 0; i < text.length; i++) {
+              const x = col + i;
+              if (x >= 0 && x < width) {
+                const idx = row * width + x;
+                chars[idx] = text[i];
+                colors[idx] = colRgb;
+              }
+            }
+          };
+
+          const ha = this._hudAlpha;
+          const hudDim = scaleRgb([126, 138, 178], ha);
+          const hudAccent = scaleRgb(theme.hudAccent, ha);
+
+          const timerStr = `t ${t.toFixed(2).padStart(5, " ")}s`;
+          writeText(0, width - timerStr.length - 2, timerStr, hudDim);
+
+          if (this._statusText && t < this._statusUntil) {
+            const stFade = smoothstep((this._statusUntil - t) / 0.55);
+            writeText(0, 2, this._statusText, scaleRgb(hudAccent, stFade));
+          }
+
+          if (height >= 12) {
+            const depthM = (1180 + 24 * Math.sin(t * 0.22) - hero.gy * 45) | 0;
+            const lurePct = clamp(56 + 18 * Math.sin(t * 2.4) + 34 * hero.lureBoost, 20, 100) | 0;
+            const stat1 = `depth ${depthM}m`;
+            const stat2 = `lure ${lurePct}%`;
+            const stat3 = `letters ${letterCount.toLocaleString("en-US")}  |  theme ${this.themeName}`;
+            writeText(height - 2, 2, stat1, hudDim);
+            writeText(height - 2, 2 + stat1.length + 4, stat2, lurePct > 82 ? hudAccent : hudDim);
+            writeText(height - 1, 2, stat3, hudDim);
+          }
+        }
+
+        return { chars, colors, theme };
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // High-DPI Monospace Canvas Setup (Transparent in embed=1, Responsive)
+    // -----------------------------------------------------------------------
+    const canvas = document.getElementById("stage");
+    const ctx = canvas.getContext("2d", { alpha: isEmbed });
+    const controlsEl = document.getElementById("controls");
+    const restoreHudEl = document.getElementById("restore-hud");
+
+    const scene = new DeepSeaScene(
+      INITIAL_MESSAGE,
+      paramTheme,
+      !paramNoHud,
+      paramShowRays,
+      isEmbed
+    );
+
+    let gridW = 100;
+    let gridH = 44;
+    let charW = 8;
+    let charH = 16;
+    let fontSize = 14;
+    let offsetX = 0;
+    let offsetY = 0;
+    let fontSpec = "";
+
+    function syncControlButtons() {
+      if (isEmbed) return;
+      if (scene.showHud) {
+        controlsEl.classList.remove("hidden");
+        restoreHudEl.classList.remove("visible");
+      } else {
+        controlsEl.classList.add("hidden");
+        restoreHudEl.classList.add("visible");
+      }
+    }
+    syncControlButtons();
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const vw = Math.max(1, window.innerWidth);
+      const vh = Math.max(1, window.innerHeight);
+
+      canvas.width = Math.max(1, Math.floor(vw * dpr));
+      canvas.height = Math.max(1, Math.floor(vh * dpr));
+      canvas.style.width = `${vw}px`;
+      canvas.style.height = `${vh}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      // Adapts smoothly for tall portrait sidebars (~320x640), short mobile, and widescreen
+      const minDim = Math.min(vw / 56, vh / 38);
+      const targetFont = clamp(minDim, isEmbed ? 9.0 : 9.5, 15.5);
+      fontSize = Math.round(targetFont * 2) / 2;
+      fontSpec = `${fontSize}px "JetBrains Mono", "Cascadia Code", "Fira Code", "Consolas", "DejaVu Sans Mono", "Courier New", monospace`;
+      ctx.font = fontSpec;
+      charW = Math.max(4.5, ctx.measureText("M").width);
+      charH = Math.max(8, Math.round(fontSize * 1.18));
+
+      gridW = Math.max(32, Math.floor(vw / charW));
+      gridH = Math.max(18, Math.floor(vh / charH));
+      offsetX = Math.floor((vw - gridW * charW) * 0.5);
+      offsetY = Math.floor((vh - gridH * charH) * 0.5);
+    }
+
+    window.addEventListener("resize", () => {
+      resize();
+      if (reducedMotion) renderSingleFrame(reducedTime);
+    });
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(() => {
+        resize();
+        if (reducedMotion) renderSingleFrame(reducedTime);
+      }).observe(document.documentElement);
+    }
+    resize();
+
+    // -----------------------------------------------------------------------
+    // Time Management, prefers-reduced-motion & visibilitychange Pause
+    // -----------------------------------------------------------------------
+    const reducedQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let reducedMotion = reducedQuery.matches;
+    let reducedTime = 6.8;
+
+    let simTime = 0.0;
+    let lastRealMs = performance.now();
+    let lastDrawMs = 0;
+    const minFrameMs = 1000.0 / targetFps;
+    let isHidden = document.hidden;
+    let rafId = null;
+
+    const currentTime = () => (reducedMotion ? reducedTime : simTime);
+
+    document.addEventListener("visibilitychange", () => {
+      isHidden = document.hidden;
+      if (!isHidden) {
+        lastRealMs = performance.now();
+        if (!reducedMotion && rafId === null) {
+          rafId = requestAnimationFrame(loop);
+        }
+      } else if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+    });
+
+    if (typeof reducedQuery.addEventListener === "function") {
+      reducedQuery.addEventListener("change", (e) => {
+        reducedMotion = e.matches;
+        if (reducedMotion) {
+          if (rafId !== null) {
+            cancelAnimationFrame(rafId);
+            rafId = null;
+          }
+          renderSingleFrame(reducedTime);
+        } else {
+          lastRealMs = performance.now();
+          if (!isHidden && rafId === null) {
+            rafId = requestAnimationFrame(loop);
+          }
+        }
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // Interactive Controls (Click/Tap Ripple, Keyboard, Drag Orbit)
+    // -----------------------------------------------------------------------
+    function triggerAction(action) {
+      const t = currentTime();
+      if (action === "ripple") scene.triggerRipple(t);
+      else if (action === "theme") scene.cycleTheme(t);
+      else if (action === "orbit") scene.toggleOrbit(t);
+      else if (action === "hud") scene.toggleHud(t);
+      else if (action === "replay") {
+        simTime = 0.0;
+        lastRealMs = performance.now();
+        scene.resetState();
+      }
+      if (reducedMotion) renderSingleFrame(reducedTime);
+    }
+
+    controlsEl.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-action]");
+      if (btn) {
+        e.stopPropagation();
+        triggerAction(btn.dataset.action);
+      }
+    });
+    restoreHudEl.addEventListener("click", (e) => {
+      e.stopPropagation();
+      triggerAction("hud");
+    });
+
+    window.addEventListener("keydown", (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const t = currentTime();
+      const k = e.key.toLowerCase();
+      if (e.code === "Space" || k === " ") {
+        e.preventDefault();
+        scene.triggerRipple(t);
+      } else if (k === "c") {
+        scene.cycleTheme(t);
+      } else if (e.key === "ArrowLeft" || k === "a") {
+        e.preventDefault();
+        scene.nudgeYaw(-0.22, t);
+      } else if (e.key === "ArrowRight" || k === "d") {
+        e.preventDefault();
+        scene.nudgeYaw(0.22, t);
+      } else if (k === "o" || k === "0") {
+        scene.toggleOrbit(t);
+      } else if (k === "h" && !isEmbed) {
+        scene.toggleHud(t);
+      } else if (k === "r") {
+        simTime = 0.0;
+        lastRealMs = performance.now();
+        scene.resetState();
+      } else {
+        return;
+      }
+      if (reducedMotion) renderSingleFrame(reducedTime);
+    });
+
+    let pointerDown = false;
+    let pointerStartX = 0;
+    let pointerStartY = 0;
+    let pointerLastX = 0;
+    let pointerMoved = false;
+
+    canvas.addEventListener("pointerdown", (e) => {
+      pointerDown = true;
+      pointerStartX = e.clientX;
+      pointerStartY = e.clientY;
+      pointerLastX = e.clientX;
+      pointerMoved = false;
+      canvas.classList.add("dragging");
+      try {
+        canvas.setPointerCapture(e.pointerId);
+      } catch (_) {}
+    });
+
+    canvas.addEventListener("pointermove", (e) => {
+      if (!pointerDown) return;
+      const dx = e.clientX - pointerLastX;
+      pointerLastX = e.clientX;
+      if (Math.hypot(e.clientX - pointerStartX, e.clientY - pointerStartY) > 6) {
+        pointerMoved = true;
+      }
+      if (pointerMoved) {
+        const sensitivity = isEmbed ? 1.15 : 2.2;
+        const lim = isEmbed ? 0.58 : Math.PI;
+        const yawDelta = (dx / Math.max(220, window.innerWidth)) * sensitivity;
+        scene.userYawTarget = clamp(scene.userYawTarget + yawDelta, -lim, lim);
+        if (reducedMotion) renderSingleFrame(reducedTime);
+      }
+    });
+
+    const endPointer = (e) => {
+      if (!pointerDown) return;
+      pointerDown = false;
+      canvas.classList.remove("dragging");
+      if (!pointerMoved) {
+        const rect = canvas.getBoundingClientRect();
+        const gCol = (e.clientX - rect.left - offsetX) / charW;
+        const gRow = (e.clientY - rect.top - offsetY) / charH;
+        const worldPos = scene.screenToWorld(gCol, gRow);
+        scene.triggerRipple(currentTime(), worldPos);
+        if (reducedMotion) renderSingleFrame(reducedTime + 0.35);
+      }
+      try {
+        canvas.releasePointerCapture(e.pointerId);
+      } catch (_) {}
+    };
+    canvas.addEventListener("pointerup", endPointer);
+    canvas.addEventListener("pointercancel", endPointer);
+
+    // -----------------------------------------------------------------------
+    // Render Pipeline (Transparent in embed=1, Subtle Abyssal Gradient Standalone)
+    // -----------------------------------------------------------------------
+    function renderSingleFrame(t) {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const cellAspect = charW / charH;
+      const { chars, colors, theme } = scene.renderToBuffer(t, gridW, gridH, cellAspect);
+
+      if (isEmbed) {
+        ctx.clearRect(0, 0, vw, vh);
+      } else {
+        const grad = ctx.createLinearGradient(0, 0, 0, vh);
+        grad.addColorStop(0, `rgb(${theme.bgTop[0]},${theme.bgTop[1]},${theme.bgTop[2]})`);
+        grad.addColorStop(1, `rgb(${theme.bgBottom[0]},${theme.bgBottom[1]},${theme.bgBottom[2]})`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, vw, vh);
+      }
+
+      ctx.font = fontSpec;
+      ctx.textBaseline = "top";
+
+      let lastColor = "";
+      for (let r = 0; r < gridH; r++) {
+        const y = offsetY + r * charH;
+        const rowStart = r * gridW;
+        for (let c = 0; c < gridW; c++) {
+          const idx = rowStart + c;
+          const ch = chars[idx];
+          if (ch === " ") continue;
+          const col = colors[idx];
+          const css = `rgb(${col[0]},${col[1]},${col[2]})`;
+          if (css !== lastColor) {
+            ctx.fillStyle = css;
+            lastColor = css;
+          }
+          ctx.fillText(ch, offsetX + c * charW, y);
+        }
+      }
+    }
+
+    function loop(nowMs) {
+      rafId = null;
+      if (isHidden || reducedMotion) return;
+
+      const deltaMs = nowMs - lastRealMs;
+      lastRealMs = nowMs;
+      simTime += clamp(deltaMs / 1000.0, 0.0, 0.12);
+
+      if (nowMs - lastDrawMs >= minFrameMs - 1.5) {
+        lastDrawMs = nowMs;
+        renderSingleFrame(simTime);
+      }
+
+      rafId = requestAnimationFrame(loop);
+    }
+
+    if (reducedMotion) {
+      renderSingleFrame(reducedTime);
+    } else {
+      lastRealMs = performance.now();
+      rafId = requestAnimationFrame(loop);
+    }
+  })();
+  </script>
+</body>
+</html>

@@ -15,9 +15,12 @@ animations_ascii/
 ├── bioluminescent_jellyfish/
 │   ├── bioluminescent_jellyfish.py   # Terminal version (Python 3, zero dependencies)
 │   └── index.html                    # Browser version (60 FPS, keyboard + touch/mouse)
-└── saturn_cosmos/
-    ├── saturn_cosmos.py              # Terminal version (Python 3, zero dependencies)
-    └── index.html                    # Browser version (60 FPS, keyboard + touch/mouse)
+├── saturn_cosmos/
+│   ├── saturn_cosmos.py              # Terminal version (Python 3, zero dependencies)
+│   └── index.html                    # Browser version (60 FPS, keyboard + touch/mouse)
+└── deep_sea/
+    ├── deep_sea.py                   # Terminal version (Python 3, zero dependencies)
+    └── index.html                    # Browser & transparent embed version (60/30 FPS)
 ```
 
 ---
@@ -223,5 +226,61 @@ saturn_cosmos/?msg=SATURN-COSMOS|ADRIFT-IN-STARS&theme=nebula&nohud=1
 | `←` / `→` or `a` / `d` *(or drag in HTML)* | Orbit the camera around Saturn in 3D (continuous 360°) |
 | `o` / `0` | Recenter camera / toggle auto-orbit |
 | `h` | Toggle HUD (clean mode) |
+| `r` | Replay the animation from the start |
+| `q` / `Esc` *(terminal)* | Quit |
+
+---
+
+## 🐟 Deep Sea (`deep_sea/`)
+
+A calm 3D abyssal ecosystem rendered with an analytical z-buffer — featuring a sleek sculpted bioluminescent lanternfish with lateral photophores and a soft glowing lure, 3 slow fish schools orbiting on 3D ellipses, layered seabed ridges with swaying kelp fronds spanning any aspect ratio, drifting marine snow, rising micro-bubbles, subtle overhead light rays, and expanding bioluminescent ripples. Includes a dedicated transparent embed mode (`?embed=1&theme=portfolio`) with adaptive portrait/widescreen framing, `prefers-reduced-motion` support, and automatic tab-visibility pausing.
+
+### Run in the terminal
+
+**Linux / macOS:**
+```bash
+python3 deep_sea/deep_sea.py
+python3 deep_sea/deep_sea.py --theme portfolio
+python3 deep_sea/deep_sea.py --msg "D E E P   S E A|M I D N I G H T   Z O N E" --no-hud
+python3 deep_sea/deep_sea.py --snapshot 6.0 --theme portfolio
+```
+
+**Windows (PowerShell / CMD):**
+```powershell
+python deep_sea\deep_sea.py
+python deep_sea\deep_sea.py --theme twilight
+```
+
+#### CLI Options
+* `--msg "TEXT"` — custom caption (use `|` to cycle through multiple phrases)
+* `--theme {portfolio,abyss,twilight,emerald,thermal}` — initial color theme *(default `abyss`; `portfolio` is strictly monochromatic deep indigo → periwinkle → pale ice-blue)*
+* `--no-rays` — disable subtle overhead ocean light rays
+* `--no-hud` — start in clean mode without the corner HUD
+* `--fps N` — target FPS (default `60`)
+* `--snapshot T` — render a single frame at timestamp `T` seconds and exit
+
+### Run in the browser / GitHub Pages / Embed
+
+Open `deep_sea/index.html` directly in your browser (or visit `/deep_sea/` on GitHub Pages).
+
+Supported URL parameters:
+```text
+deep_sea/?theme=portfolio
+deep_sea/?embed=1&theme=portfolio
+deep_sea/?embed=1&theme=portfolio&fps=30
+deep_sea/?msg=DEEP-SEA|MIDNIGHT-ZONE&theme=twilight&nohud=1&rays=0
+```
+
+* `?embed=1` — transparent canvas background (`clearRect`), hides HUD, restore button, and caption text, softens drag into subtle parallax tilt, and defaults to `theme=portfolio` and `fps=30`.
+
+### Interactive controls (terminal & browser)
+
+| Key / Action | Effect |
+| --- | --- |
+| `Space` *(or click/tap in HTML)* | Emit an expanding bioluminescent ripple wave (wakes marine snow, pulses lure, gently parts nearby fish) |
+| `c` | Cycle color theme with smooth crossfade (`portfolio`, `abyss`, `twilight`, `emerald`, `thermal`) |
+| `←` / `→` or `a` / `d` *(or drag in HTML)* | Orbit the camera in 3D *(gentle parallax tilt in embed mode)* |
+| `o` / `0` | Recenter camera / toggle auto-orbit |
+| `h` | Toggle HUD (clean mode; disabled in `embed=1`) |
 | `r` | Replay the animation from the start |
 | `q` / `Esc` *(terminal)* | Quit |
